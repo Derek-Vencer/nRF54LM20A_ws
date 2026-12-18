@@ -1,6 +1,13 @@
 #include "dfu_usb.h"
+#ifdef NRF54LM20A_WIRELESS_DFU
+#include "wireless_dfu_nv.h"
+#else
 #include "keymap_hid_lab.h"
 #include "keymap_nv.h"
+#define dfu_nv_ready km_nv_dfu_ready
+#define dfu_nv_read km_nv_dfu_read
+#define dfu_nv_write km_nv_dfu_write
+#endif
 #include "debug_hid.h"
 #include <errno.h>
 #include <string.h>
@@ -37,11 +44,19 @@ static int init_error;
 static psa_key_id_t verify_key;
 static uint8_t hash_buf[512];
 static bool live(void){return session_link&&dfu_lab_link_ok(session_epoch);}
+static bool dfu_io_idle(void)
+{
+#ifdef NRF54LM20A_WIRELESS_DFU
+    return true; /* no physical key, macro, LED or LCD work exists */
+#else
+    return km_lab_dfu_idle();
+#endif
+}
 static struct nrf54lm20a_dfu_gate gate(void)
 {
     return (struct nrf54lm20a_dfu_gate){
-        .authorized=ready,.power_ok=live(),.io_quiet=km_lab_dfu_idle()&&dfu_lab_keyboard_idle(),
-        .storage_ok=km_nv_dfu_ready(),.current_confirmed=confirmed&&boot_is_img_confirmed(),
+        .authorized=ready,.power_ok=live(),.io_quiet=dfu_io_idle()&&dfu_lab_keyboard_idle(),
+        .storage_ok=dfu_nv_ready(),.current_confirmed=confirmed&&boot_is_img_confirmed(),
         .revert_supported=ready
     };
 }
@@ -125,7 +140,7 @@ void dfu_usb_init(void)
         KDF_TARGET,release,KDF_MIN_RELEASE,(uint32_t)capacity});
     if(!rc&&!confirmed){
         struct nrf54lm20a_dfu_image expected;
-        rc=km_nv_dfu_read(manifest,sizeof(manifest));
+        rc=dfu_nv_read(manifest,sizeof(manifest));
         if(!rc)rc=authenticate(&expected);
         if(!rc&&(expected.release!=release||expected.size>capacity||mcuboot_swap_type()!=BOOT_SWAP_TYPE_REVERT))rc=-EINVAL;
         if(!rc)rc=hash_area(primary,0,&expected,false);
@@ -150,11 +165,11 @@ void dfu_usb_service(bool link,bool tx_idle,uint32_t epoch)
     if((changed||!link||k_uptime_get()>=deadline)&&
        (manifest_used||(policy.initialized&&policy.state>=NRF54LM20A_DFU_RECEIVING&&policy.state<=NRF54LM20A_DFU_VERIFIED)))
         abort_before_mark();
-    if(reboot_pending&&link&&tx_idle&&km_lab_dfu_idle()&&k_uptime_get()>=reboot_at){
+    if(reboot_pending&&link&&tx_idle&&dfu_io_idle()&&k_uptime_get()>=reboot_at){
         int swap=mcuboot_swap_type();
         reboot_pending=false;
         if((!confirmed&&swap==BOOT_SWAP_TYPE_REVERT)||
-           (confirmed&&swap==BOOT_SWAP_TYPE_TEST&&km_nv_dfu_ready()))sys_reboot(SYS_REBOOT_COLD);
+           (confirmed&&swap==BOOT_SWAP_TYPE_TEST&&dfu_nv_ready()))sys_reboot(SYS_REBOOT_COLD);
         else nrf54lm20a_usb_debug_printf("[DFU] Reboot interlock; inspect boot status");
     }
     /* Never erase, clear pending boot metadata, or silently confirm after marking. */
@@ -165,7 +180,7 @@ static void reply(uint8_t cmd,int rc,uint8_t out[32])
     sys_put_le32((uint32_t)rc,out+4);
     out[8]=(uint8_t)policy.state;
     out[9]=(ready?1u:0u)|(confirmed?2u:0u)|(trial_verified?4u:0u)|
-        (km_nv_dfu_ready()?8u:0u)|((km_lab_dfu_idle()&&dfu_lab_keyboard_idle())?16u:0u)|(reboot_pending?32u:0u)|KDF_FLAG_DOWNGRADE;
+        (dfu_nv_ready()?8u:0u)|((dfu_io_idle()&&dfu_lab_keyboard_idle())?16u:0u)|(reboot_pending?32u:0u)|KDF_FLAG_DOWNGRADE;
     out[10]=(uint8_t)manifest_used;
     out[11]=(uint8_t)mcuboot_swap_type();
     sys_put_le32(policy.written,out+12);sys_put_le32(policy.image.size,out+16);
@@ -187,7 +202,7 @@ static int begin(void)
         (unsigned int)policy.cfg.active_release,(unsigned int)i.release);
     /* Only the known inactive image slot, never primary/storage/UICR. */
     rc=flash_area_erase(secondary,0,secondary->fa_size);
-    if(rc||!live()||!km_lab_dfu_idle()||mcuboot_swap_type()!=BOOT_SWAP_TYPE_NONE){abort_before_mark();return rc?rc:-EIO;}
+    if(rc||!live()||!dfu_io_idle()||mcuboot_swap_type()!=BOOT_SWAP_TYPE_NONE){abort_before_mark();return rc?rc:-EIO;}
     manifest_used=0;
     return 0;
 }
@@ -223,7 +238,7 @@ static int test(void)
     if(policy.state!=NRF54LM20A_DFU_VERIFIED||mcuboot_swap_type()!=BOOT_SWAP_TYPE_NONE)return -EPERM;
     struct nrf54lm20a_dfu_gate g=gate();
     if(!g.power_ok||!g.io_quiet||!g.storage_ok||!g.current_confirmed)return -EBUSY;
-    int rc=km_nv_dfu_write(manifest,sizeof(manifest));if(rc)return rc;
+    int rc=dfu_nv_write(manifest,sizeof(manifest));if(rc)return rc;
     rc=nrf54lm20a_dfu_request_test(&policy,gate());if(rc)return rc;
     rc=boot_request_upgrade(BOOT_UPGRADE_TEST);
     if(!rc&&mcuboot_swap_type()!=BOOT_SWAP_TYPE_TEST)rc=-EIO;
@@ -239,9 +254,9 @@ int dfu_usb_api(const uint8_t *q,size_t len,uint8_t out[32])
         int swap=mcuboot_swap_type();
         /* A failed/unconfirmed trial may always request a reset to revert.
          * A marked update may reboot only when MCUboot reports TEST. */
-        if(km_lab_dfu_idle()&&dfu_lab_keyboard_idle()){
+        if(dfu_io_idle()&&dfu_lab_keyboard_idle()){
             if(!confirmed&&swap==BOOT_SWAP_TYPE_REVERT)rc=0;
-            else if(confirmed&&swap==BOOT_SWAP_TYPE_TEST&&km_nv_dfu_ready()){
+            else if(confirmed&&swap==BOOT_SWAP_TYPE_TEST&&dfu_nv_ready()){
                 if(policy.state==NRF54LM20A_DFU_REBOOT_READY)rc=nrf54lm20a_dfu_reboot_check(&policy,gate());
                 else if(policy.state==NRF54LM20A_DFU_RECOVERY_REQUIRED)rc=0;
             }
@@ -250,7 +265,7 @@ int dfu_usb_api(const uint8_t *q,size_t len,uint8_t out[32])
     }else if(!ready)rc=init_error?init_error:-ENODEV;
     else if(cmd==KDF_CONFIRM){
         if(!confirmed&&trial_verified&&mcuboot_swap_type()==BOOT_SWAP_TYPE_REVERT&&
-           km_nv_dfu_ready()&&km_lab_dfu_idle()&&dfu_lab_keyboard_idle()){
+           dfu_nv_ready()&&dfu_io_idle()&&dfu_lab_keyboard_idle()){
             rc=boot_write_img_confirmed();
             if(!rc&&!boot_is_img_confirmed())rc=-EIO;
             if(!rc){confirmed=true;trial_verified=false;}

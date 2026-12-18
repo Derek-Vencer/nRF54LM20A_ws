@@ -4,7 +4,7 @@
 set(NRF54LM20A_RGB_LAB OFF)
 set(rgb_enable "$ENV{NRF54LM20A_RGB_TEST_ENABLE}")
 if(rgb_enable STREQUAL "")
-  if(NRF54LM20A_USB_DFU)
+  if(NRF54LM20A_USB_DFU AND NOT NRF54LM20A_WIRELESS_INPUT_LAB)
     set(rgb_enable 1)
   else()
     set(rgb_enable 0)

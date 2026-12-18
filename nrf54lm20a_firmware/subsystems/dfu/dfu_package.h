@@ -5,7 +5,11 @@
 #define KDF_TARGET UINT32_C(0x4c4d3230)
 /* Earliest signed MCUboot DFU + KMP1/2/3 compatible release (0.2.5.14).
  * This is a format/compatibility floor, NOT a monotonic security counter. */
+#ifdef NRF54LM20A_WIRELESS_DFU
+#define KDF_MIN_RELEASE UINT32_C(0x00030001)
+#else
 #define KDF_MIN_RELEASE UINT32_C(0x0002050e)
+#endif
 #define KDF_FLAG_DOWNGRADE 64u
 #define KDF_HEADER 52u
 #define KDF_SIGNATURE 64u

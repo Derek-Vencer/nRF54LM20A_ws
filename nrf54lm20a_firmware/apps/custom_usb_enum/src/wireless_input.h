@@ -4,4 +4,5 @@
 #include <stdint.h>
 void wireless_input_init(void);
 void wireless_input_service(int64_t now, bool usb_configured);
+bool wireless_input_vbus_present(void);
 #endif

@@ -19,9 +19,14 @@
 #endif
 #if NRF54LM20A_RAW_API
 #include "raw_api_hid.h"
+#ifndef NRF54LM20A_WIRELESS_DFU
 #include "raw_api.h"
+#endif
 #if NRF54LM20A_USB_DFU
 #include "dfu_usb.h"
+#ifdef NRF54LM20A_WIRELESS_DFU
+#include "wireless_dfu_nv.h"
+#endif
 #if NRF54LM20A_RGB_LAB
 #include "rgb_lab.h"
 #endif
@@ -431,7 +436,11 @@ bool dfu_lab_keyboard_idle(void)
 bool dfu_lab_link_ok(uint32_t e)
 {
     return (uint32_t)atomic_get(&epoch)==e&&atomic_get(&enabled)&&atomic_get(&ready)&&
-        atomic_get(&configuration)&&!atomic_get(&fault)&&!usbd_is_suspended(&enum_usbd);
+        atomic_get(&configuration)&&!atomic_get(&fault)&&!usbd_is_suspended(&enum_usbd)
+#ifdef NRF54LM20A_WIRELESS_DFU
+        && wireless_input_vbus_present()
+#endif
+        ;
 }
 #endif
 int main(void)
@@ -465,12 +474,15 @@ int main(void)
     if(rc){printk("[KEYMAP] init failed=%d\n",rc);return rc;}
     printk("[PROFILE_KEYMAP_SELFTEST] PASS; 3 profiles x 3 layers\n");
 #endif
-#if NRF54LM20A_RAW_API
+#if NRF54LM20A_RAW_API && !defined(NRF54LM20A_WIRELESS_DFU)
     rc=raw_api_selftest();
     if(rc){printk("[RAW_API_SELFTEST] FAIL line=%d\n",rc);return 1;}
     printk("[RAW_API_SELFTEST] PASS\n");
 #endif
 #if NRF54LM20A_USB_DFU
+#ifdef NRF54LM20A_WIRELESS_DFU
+    wireless_dfu_nv_init();
+#endif
     dfu_usb_init();
 #if NRF54LM20A_RGB_LAB
     rgb_lab_init();

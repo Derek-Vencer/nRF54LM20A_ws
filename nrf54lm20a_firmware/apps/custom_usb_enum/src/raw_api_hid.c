@@ -1,6 +1,11 @@
 #include "raw_api_hid.h"
+#ifdef NRF54LM20A_WIRELESS_DFU
+#include "dfu_usb.h"
+#define RAW_API_SIZE 32u
+#else
 #include "raw_api.h"
 #include "keymap_hid_lab.h"
+#endif
 #include "debug_hid.h"
 #include <errno.h>
 #include <string.h>
@@ -120,7 +125,18 @@ void raw_api_hid_service(bool active)
         struct request r;
         if(!pop(&r))break;
         if(r.generation!=snapshot(&rdy)||!rdy)continue;
+#ifdef NRF54LM20A_WIRELESS_DFU
+        int rc;
+        if(r.bytes[0]==0xfa && r.bytes[1]==0x01){
+            memset(pending,0,sizeof(pending));
+            static const char fw[]="FW " NRF54LM20A_FW_VERSION;
+            BUILD_ASSERT(sizeof(fw)<=RAW_API_SIZE);
+            memcpy(pending,fw,sizeof(fw)-1u);
+            rc=1;
+        }else rc=dfu_usb_api(r.bytes,r.len,pending);
+#else
         int rc=km_lab_api(r.bytes,r.len,pending);
+#endif
         if(rc<0){
             atomic_inc(&rejected);
             nrf54lm20a_usb_debug_printf("[API] reject cmd=%02x rc=%d",r.bytes[1],rc);

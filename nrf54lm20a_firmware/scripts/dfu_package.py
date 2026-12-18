@@ -185,13 +185,17 @@ def main():
     args=sys.argv[1:]
     if len(args)==3 and args[0]=="public":
         public_header(*args[1:])
+    elif len(args)==3 and args[0]=="distinct":
+        if load_key(args[1]).public_key().public_numbers() == load_key(args[2]).public_key().public_numbers():
+            raise ValueError("Wireless DFU must use a different signing key from JP_WIRE")
+        print("Wireless and Wired signing keys are distinct")
     elif len(args)==3 and args[0]=="version":
         if release(args[1])<release(args[2]):
             raise ValueError("Test version must not be older than source version")
     elif len(args)==4 and args[0]=="build":
         build_package(*args[1:])
     else:
-        raise SystemExit("public KEY HEADER | version VERSION BASE | build KEY BUILD_ROOT VERSION")
+        raise SystemExit("public KEY HEADER | distinct WIRED_KEY WIRELESS_KEY | version VERSION BASE | build KEY BUILD_ROOT VERSION")
 
 if __name__=="__main__":
     main()

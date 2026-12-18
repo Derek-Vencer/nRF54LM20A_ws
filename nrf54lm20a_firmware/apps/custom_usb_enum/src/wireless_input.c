@@ -120,3 +120,11 @@ void wireless_input_service(int64_t now, bool usb_configured)
         next_report = now + PERIODIC_LOG_MS;
     }
 }
+
+/* DFU gate: validated sample AND immediate physical level, main-loop only. */
+bool wireless_input_vbus_present(void)
+{
+    return (configured & filtered.valid & B(VBUS)) &&
+        !(filtered.stable & B(VBUS)) &&
+        gpio_pin_get_raw(pins[VBUS].port, pins[VBUS].pin)==0;
+}

@@ -96,7 +96,24 @@ case "$role" in
                 ;;
             1)
                 [[ "${NRF54LM20A_USB_TEST_ENABLE:-0}" == 1 ]] || { echo "Explicit USB test enable required"; exit 2; }
-                build_one "$custom" custom_usb_enum JP_WIRELESS_GPIO_DEBUG -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_WIRELESS_INPUT_LAB=ON
+                [[ "${NRF54LM20A_USB_DFU_TEST_ENABLE:-0}" == 1 ]] || { echo "Explicit DFU test enable required"; exit 2; }
+                wired_key="${NRF54LM20A_DFU_SIGN_KEY:?Set existing wired signing key path for separation check}"
+                key="${NRF54LM20A_WIRELESS_DFU_SIGN_KEY:?Set absolute path to dedicated Wireless P-256 signing key}"
+                [[ "$wired_key" = /* && -f "$wired_key" && "$key" = /* && -f "$key" ]] || { echo "Invalid signing key path"; exit 2; }
+                python3 "$app/scripts/dfu_package.py" distinct "$wired_key" "$key"
+                dest="$out/JP_WIRELESS_GPIO_DEBUG"
+                mkdir -p "$dest-private"
+                export NRF54LM20A_DFU_PUBLIC_HEADER="$dest-private/dfu_public.h"
+                python3 "$app/scripts/dfu_package.py" public "$key" "$NRF54LM20A_DFU_PUBLIC_HEADER"
+                version="${NRF54LM20A_DFU_TEST_VERSION:-$(cat "$app/VERSION.txt")}"
+                python3 "$app/scripts/dfu_package.py" version "$version" "$(cat "$app/VERSION.txt")"
+                # Scope the role to this west process (including both sysbuild children).
+                # App reads it before find_package(Zephyr), where overlays are selected.
+                NRF54LM20A_DFU_BUILD_ROLE=1 west build -p always --sysbuild -b "$custom" -d "$dest" "$app/apps/custom_usb_enum" -- \
+                    -DBOARD_ROOT="$app" -DSB_CONFIG_PARTITION_MANAGER=n \
+                    -DSB_CONFIG_BOOTLOADER_MCUBOOT=y -DSB_CONFIG_MCUBOOT_MODE_SWAP_USING_OFFSET=y \
+                    -DSB_CONFIG_BOOT_SIGNATURE_TYPE_ECDSA_P256=y -DSB_CONFIG_BOOT_SIGNATURE_KEY_FILE=\""$key"\"
+                python3 "$app/scripts/dfu_package.py" build "$key" "$dest" "$version"
                 ;;
             *) echo "NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE must be 0 or 1"; exit 2 ;;
         esac
