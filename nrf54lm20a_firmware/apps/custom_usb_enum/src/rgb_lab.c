@@ -1,6 +1,7 @@
 #include "rgb_lab.h"
 #include "rgb_fx_lab.h"
 #include "rgb_resume.h"
+#include "wireless_rgb_rail.h"
 #include "keymap_hid_lab.h"
 #include "chroma.h"
 #include "debug_hid.h"
@@ -34,7 +35,9 @@ static bool frame_mode(void){return static_mode||multi_mode;}
 static int power(bool on)
 {
     if(!configured)return -ENODEV;
+    if(on&&!rgb_rail_allowed())return -ECANCELED;
     int rc=gpio_pin_set_dt(&sdb,on);
+    if(!on){int rail_rc=rgb_rail_off();if(!rc)rc=rail_rc;}
     if(!rc)dark=!on;else dark=false; /* never claim off after a GPIO failure */
     return rc;
 }
@@ -62,6 +65,8 @@ void rgb_lab_init(void)
     if(!gpio_is_ready_dt(&sdb)){state=FAULT;last_rc=-ENODEV;return;}
     int rc=gpio_pin_configure_dt(&sdb,GPIO_OUTPUT_INACTIVE);
     if(rc){state=FAULT;last_rc=rc;return;}
+    rc=rgb_rail_init();
+    if(rc){state=FAULT;last_rc=rc;return;}
     configured=true;dark=true;
     if(!device_is_ready(bus)){fail(-ENODEV);return;}
     for(unsigned int i=0;i<4;++i){
@@ -69,9 +74,15 @@ void rgb_lab_init(void)
         for(unsigned int j=0;j<i;++j)if(addresses[j]==addresses[i]){fail(-EINVAL);return;}
     }
     ready=true;state=IDLE;boot_pending=true;
+#ifdef NRF54LM20A_WIRELESS_FULL
+    boot_pending=false; /* first bench session requires explicit Apply */
+#endif
     rgb_fx_load_settings(km_lab_active_profile());
     (void)chroma_reset_plan(&reset);
     nrf54lm20a_usb_debug_printf("[RGB] READY; output off; GCC cap=%u",CHROMA_GCC_LAB);
+#ifdef NRF54LM20A_WIRELESS_FULL
+    nrf54lm20a_usb_debug_printf("[RGB_RAIL] USB-only bench; PWM scale=10%%; LCD disabled");
+#endif
 }
 void rgb_lab_factory_reset(void)
 {
@@ -98,7 +109,7 @@ static unsigned int frame_count(void)
 {
     return multi_mode?multi_count:chroma_static_count((uint8_t)(1u<<work_chip));
 }
-static uint8_t effective(uint8_t v){return static_mode?chroma_scale(v,brightness):v;}
+static uint8_t effective(uint8_t v){return rgb_bench_pwm(static_mode?chroma_scale(v,brightness):v);}
 static int frame_next_plan(void)
 {
     pos=0;
@@ -148,6 +159,7 @@ void rgb_lab_service(bool link,bool idle,bool locked,bool retain)
     bool link_lost=link_up&&!link;
     link_up=link;
     if(!ready)return;
+    if(state==FAULT&&!dark&&rgb_fx_quiet()){rgb_lab_off();return;}
     /* is_suspended() may change before the USB message increments epoch.
      * Capture before stopping here as well; repeated transitions are safe.
      * Actual VBUS removal / fault stays fail-dark. DFU pause stays owned
@@ -172,18 +184,26 @@ void rgb_lab_service(bool link,bool idle,bool locked,bool retain)
         return;
     }
     if(!idle){fail(-EBUSY);return;}
+    if(!rgb_rail_allowed()){fail(-ECANCELED);return;}
     if(now<deadline)return;
     /* One I2C operation per pass. Preserve the proven reset / single-pixel path.
      * Multi-bank tests use the same prepare/enable sequence on each bank. */
     if(state==PROBING){
         uint8_t reg=0x60,val=0;
-        int rc=i2c_write_read(bus,addresses[probe_idx],&reg,1,&val,1);
+        int rc=rgb_probe_slot(probe_idx)?i2c_write_read(bus,addresses[probe_idx],&reg,1,&val,1):-ENODEV;
         if(!rc)ack|=(uint8_t)(1u<<probe_idx);
         if(++probe_idx==4){
             rc=chroma_media_address(addresses,ack,&media);
             nrf54lm20a_usb_debug_printf("[RGB] PROBE ack=%02x media=%02x rc=%d",ack,media,rc);
             if(rc){fail(rc);return;}
-            if(only_probe){state=IDLE;last_rc=0;return;}
+            if(only_probe){
+#ifdef NRF54LM20A_WIRELESS_FULL
+                rgb_lab_off();
+#else
+                state=IDLE;last_rc=0;
+#endif
+                return;
+            }
             if(frame_mode()&&media!=addresses[3]){fail(-ENODEV);return;}
             state=RESETTING;reset_idx=0;pos=0;
         }
@@ -302,7 +322,7 @@ int rgb_lab_api(const uint8_t *q,size_t len,uint8_t out[32],bool idle,bool locke
         else if(!configured)rc=-ENODEV;else {if(!locked&&!dfu_paused)rgb_fx_user_off();rgb_lab_off();rc=last_rc;}
     }else if(!ready)rc=-ENODEV;
     else if(!link_up||!idle||locked||dfu_paused||busy_state()||!rgb_fx_quiet())rc=-EBUSY;
-    else if(cmd==RGB_PIXEL&&(len<8||q[2]>2||chroma_pixel_plan(&plan,q[2]==2?6:12,q[3],q[4],q[5],q[6],q[7])))rc=-EINVAL;
+    else if(cmd==RGB_PIXEL&&(len<8||q[2]>2||chroma_pixel_plan(&plan,q[2]==2?6:12,q[3],q[4],rgb_bench_pwm(q[5]),rgb_bench_pwm(q[6]),rgb_bench_pwm(q[7]))))rc=-EINVAL;
     else if(cmd==RGB_STATIC&&(len<7||!chroma_static_count(q[2])||
             chroma_static_plan(&plan,0,q[3],q[4],q[5],q[6])))rc=-EINVAL;
     else if(cmd==RGB_STATIC&&chroma_static_load(q[2],q[3],q[4],q[5],q[6])>CHROMA_LED_LOAD_LIMIT){
@@ -324,7 +344,14 @@ int rgb_lab_api(const uint8_t *q,size_t len,uint8_t out[32],bool idle,bool locke
                 multi_mode=true;chip=q[2];scope=(uint8_t)(1u<<chip);multi_count=q[3];r=q[4];g=q[5];b=q[6];
                 nrf54lm20a_usb_debug_printf("[RGB] MULTI_BEGIN chip=%u pixels=%u pwm=%u,%u,%u",chip,multi_count,r,g,b);
             }else if(cmd==RGB_PIXEL){chip=q[2];sw=q[3];group=q[4];r=q[5];g=q[6];b=q[7];}
+#ifdef NRF54LM20A_WIRELESS_FULL
+            dark=false; /* boost ownership includes probing with SDB low */
+            rc=rgb_rail_on();
+            if(rc)fail(rc);
+            else {state=PROBING;deadline=k_uptime_get()+10;}
+#else
             state=PROBING;deadline=k_uptime_get()+10;
+#endif
         }
     }
     reply(cmd,rc,out);return 1;

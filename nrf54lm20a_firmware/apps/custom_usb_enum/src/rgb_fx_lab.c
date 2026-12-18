@@ -1,6 +1,7 @@
 /* Dedicated low-priority worker. Legacy diagnostic and fast engine never own
  * the bus or SDB simultaneously. Main loop never waits for I2C or worker. */
 #include "rgb_fx_lab.h"
+#include "wireless_rgb_rail.h"
 #include "rgb_fx.h"
 #include "rgb_profile.h"
 #include "rgb_physical_map.h"
@@ -258,12 +259,12 @@ void rgb_fx_keys(const uint32_t stable[8])
 }
 static int wr(uint8_t a,uint8_t reg,uint8_t v)
 {
-    if(atomic_get(&cancelled))return -ECANCELED;
+    if(atomic_get(&cancelled)||!rgb_rail_allowed())return -ECANCELED;
     uint8_t d[]={reg,v};return i2c_write(bus,d,sizeof(d),a);
 }
 static int rd(uint8_t a,uint8_t reg,uint8_t *v)
 {
-    if(atomic_get(&cancelled))return -ECANCELED;
+    if(atomic_get(&cancelled)||!rgb_rail_allowed())return -ECANCELED;
     return i2c_write_read(bus,a,&reg,1,v,1);
 }
 static int check(uint8_t a,uint8_t reg,uint8_t want)
@@ -278,7 +279,7 @@ static int burst(uint8_t a,uint8_t reg,const uint8_t *v,unsigned int n)
 {
     uint8_t d[37];
     if(!n||n>36u)return -EINVAL;
-    if(atomic_get(&cancelled))return -ECANCELED;
+    if(atomic_get(&cancelled)||!rgb_rail_allowed())return -ECANCELED;
     d[0]=reg;memcpy(d+1,v,n);return i2c_write(bus,d,n+1u,a);
 }
 static int bus_clock(bool fast)
@@ -289,17 +290,22 @@ static int start_hw(bool fast)
 {
     if(!rgb_physical_map_valid())return -EINVAL;
     int rc=gpio_pin_set_dt(&sdb,0);if(rc)return rc;
+    rc=rgb_rail_on();if(rc)return rc;
     k_msleep(10);
     if(atomic_get(&cancelled))return -ECANCELED;
     clock_fast=fast; /* restore even if fast configure fails */
     if(fast){rc=bus_clock(true);if(rc)return rc;}
     uint8_t ack=0,v=0,media=0;
     for(unsigned int i=0;i<4u;++i){
+        if(!rgb_probe_slot(i))continue;
         rc=rd(addresses[i],0x60,&v);
         if(!rc)ack|=(uint8_t)BIT(i);
         else if(atomic_get(&cancelled))return -ECANCELED;
     }
     rc=chroma_media_address(addresses,ack,&media);
+#ifdef NRF54LM20A_WIRELESS_FULL
+    nrf54lm20a_usb_debug_printf("[RGB_FX] PROBE ack=%02x media=%02x rc=%d",ack,media,rc);
+#endif
     if(rc||media!=addresses[3])return rc?rc:-ENODEV;
     bank[0]=addresses[0];bank[1]=addresses[1];bank[2]=media;
     rc=chroma_reset_plan(&reset);if(rc)return rc;
@@ -309,7 +315,7 @@ static int start_hw(bool fast)
             rc=o->read?check(bank[i],o->reg,o->value):wr(bank[i],o->reg,o->value);
             if(rc)return rc;
         }
-    if(atomic_get(&cancelled))return -ECANCELED;
+    if(atomic_get(&cancelled)||!rgb_rail_allowed())return -ECANCELED;
     rc=gpio_pin_set_dt(&sdb,1);if(rc)return rc;
     k_msleep(10);
     uint8_t scaling[18];memset(scaling,255,sizeof(scaling));
@@ -371,6 +377,7 @@ static void safe_off(int err)
     if(err)nrf54lm20a_usb_debug_printf("[RGB_FX] FAIL rc=%d",err);
     for(;;){
         int rc=gpio_pin_set_dt(&sdb,0);
+        int rail_rc=rgb_rail_off();if(!rc)rc=rail_rc;
         if(!rc&&clock_fast){rc=bus_clock(false);if(!rc)clock_fast=false;}
         k_spinlock_key_t k=k_spin_lock(&guard);
         if(!rc){
@@ -413,7 +420,7 @@ static void worker(void *a,void *b,void *c)
             key_events=key_pending_count;memcpy(key_batch,key_pending,key_events*sizeof(key_batch[0]));key_pending_count=0;
             bool stop=atomic_get(&cancelled);
             k_spin_unlock(&guard,k);
-            if(stop){rc=0;break;}
+            if(stop||!rgb_rail_allowed()){rc=0;break;}
             /* Reconfigure only between complete I2C frames; preserve the latched
              * image, phase and event bank. Any failure follows fail-dark cleanup. */
             if((cfg.fast!=0)!=fast){
@@ -456,6 +463,15 @@ static void worker(void *a,void *b,void *c)
                  * Keypress speed is captured per event; it never changes cfg. */
                 if(key_on)fx_keypress_mix(&desired,&snapshot,&key_bank,now);
             }
+#ifdef NRF54LM20A_WIRELESS_FULL
+            /* Scale FINAL mixed frame, covering keypress, factory notice,
+             * saved profiles and custom colors alike. */
+            for(unsigned int i=0;i<FX_CHIPS;++i)
+                for(unsigned int row=0;row<FX_ROWS;++row)
+                    for(unsigned int col=0;col<fx_row_bytes(i);++col)
+                        desired.row[i][row][col]=rgb_bench_pwm(desired.row[i][row][col]);
+            effective/=10u;
+#endif
             bool limited=fx_limit_frame(&desired);
             rc=flush(first);if(rc)break;
             int64_t duration=k_uptime_get()-begin;

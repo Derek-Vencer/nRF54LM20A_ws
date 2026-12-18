@@ -41,4 +41,34 @@ fi
 if NRF54LM20A_RGB_TEST_ENABLE=2 cmake -DNRF54LM20A_USB_DFU=ON -DEXPECT_RGB=ON -DROLE="$role" -P "$tmp/test.cmake" >"$tmp/fail" 2>&1; then
     echo "FAIL: invalid RGB option accepted" >&2; exit 1
 fi
-echo "[RGB_BUILD_ROLE_SELFTEST] PASS: tracked overlay, DFU default, opt-out, legacy isolation, three negative gates"
+# Exercise the SKU gate independently of Zephyr.
+cat > "$tmp/sku.cmake" <<'CMAKE'
+cmake_minimum_required(VERSION 3.20)
+set(NRF54LM20A_USB_ENUM_HS ON)
+set(NRF54LM20A_USB_DEBUG ON)
+set(NRF54LM20A_USB_DFU ON)
+set(NRF54LM20A_RAW_API ON)
+set(NRF54LM20A_WIRELESS_INPUT_LAB ON)
+set(NRF54LM20A_KEYMAP_STORAGE ${FULL})
+set(NRF54LM20A_WIRELESS_FULL ${FULL})
+set(NRF54LM20A_RGB_LAB ON)
+set(SYSBUILD ON)
+include("${SKU_ROLE}")
+if(NOT NRF54LM20A_WIRELESS_POWER_LAB)
+  message(FATAL_ERROR "Power lab not selected")
+endif()
+CMAKE
+sku_role="$root/apps/custom_usb_enum/sku_build_role.cmake"
+export NRF54LM20A_BUILD_SKU=JP_WIRELESS NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE=1
+export NRF54LM20A_WIRELESS_POWER_TEST_ENABLE=1 NRF54LM20A_WIRELESS_RGB_TEST_ENABLE=1
+cmake -DFULL=ON -DSKU_ROLE="$sku_role" -P "$tmp/sku.cmake"
+if NRF54LM20A_WIRELESS_RGB_TEST_ENABLE=0 cmake -DFULL=ON -DSKU_ROLE="$sku_role" -P "$tmp/sku.cmake"; then
+    echo "FAIL: Wireless RGB accepted without opt-in" >&2; exit 1
+fi
+if NRF54LM20A_WIRELESS_POWER_TEST_ENABLE=0 cmake -DFULL=ON -DSKU_ROLE="$sku_role" -P "$tmp/sku.cmake"; then
+    echo "FAIL: Wireless RGB accepted without power lab" >&2; exit 1
+fi
+if cmake -DFULL=OFF -DSKU_ROLE="$sku_role" -P "$tmp/sku.cmake"; then
+    echo "FAIL: Wireless RGB accepted without full keyboard" >&2; exit 1
+fi
+echo "[RGB_BUILD_ROLE_SELFTEST] PASS: wired defaults and Wireless opt-in gates"

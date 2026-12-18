@@ -98,9 +98,14 @@ case "$role" in
                 ;;
             *) echo "WIRELESS_FULL_TEST_ENABLE must be 0 or 1"; exit 2 ;;
         esac
-        # Wireless RGB cannot be activated until channel mapping and boost sequence are verified.
-        [[ "${NRF54LM20A_WIRELESS_RGB_TEST_ENABLE:-0}" == 0 ]] || { echo "Wireless RGB verification pending: do not enable boost"; exit 2; }
-        export NRF54LM20A_RGB_TEST_ENABLE=0
+        case "${NRF54LM20A_WIRELESS_RGB_TEST_ENABLE:-0}" in
+            0) export NRF54LM20A_RGB_TEST_ENABLE=0 ;;
+            1)
+                [[ "${NRF54LM20A_WIRELESS_FULL_TEST_ENABLE:-0}" == 1 && "${NRF54LM20A_WIRELESS_POWER_TEST_ENABLE:-0}" == 1 ]] || { echo "Wireless RGB requires full USB keyboard and power bench"; exit 2; }
+                export NRF54LM20A_RGB_TEST_ENABLE=1
+                ;;
+            *) echo "WIRELESS_RGB_TEST_ENABLE must be 0 or 1"; exit 2 ;;
+        esac
         case "${NRF54LM20A_WIRELESS_POWER_TEST_ENABLE:-0}" in
             0) ;;
             1) [[ "${NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE:-0}" == 1 ]] || { echo "Power lab requires signed input lab"; exit 2; } ;;

@@ -1,0 +1,59 @@
+#ifndef WIRELESS_RGB_RAIL_H
+#define WIRELESS_RGB_RAIL_H
+#include <stdbool.h>
+#include <stdint.h>
+#include <errno.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/kernel.h>
+#include "debug_hid.h"
+
+/* Both RGB paths already serialize ownership through rgb_lab/rgb_fx.
+ * SDB is held inactive for power-up/reset and lowered before boost-off.
+ * LCD_PWR remains inactive; no LCD, charger or battery control here. */
+#ifdef NRF54LM20A_WIRELESS_FULL
+#define RGB_WL_NODE DT_NODELABEL(wireless_bsp)
+static const struct gpio_dt_spec rgb_boost=GPIO_DT_SPEC_GET(RGB_WL_NODE,dcdc_en_gpios);
+static const struct gpio_dt_spec rgb_lcd=GPIO_DT_SPEC_GET(RGB_WL_NODE,lcd_pwr_gpios);
+static const struct gpio_dt_spec rgb_sw=GPIO_DT_SPEC_GET(RGB_WL_NODE,sw_status_gpios);
+static const struct gpio_dt_spec rgb_vbus=GPIO_DT_SPEC_GET(RGB_WL_NODE,vbus_detect_gpios);
+static inline bool rgb_rail_allowed(void)
+{
+    /* Immediate raw guard in the worker; stable mode + USB configuration
+     * are checked in main before admitting any session. */
+    return gpio_pin_get_raw(rgb_sw.port,rgb_sw.pin)==1 &&
+           gpio_pin_get_raw(rgb_vbus.port,rgb_vbus.pin)==0;
+}
+static inline int rgb_rail_init(void)
+{
+    if(!gpio_is_ready_dt(&rgb_boost)||!gpio_is_ready_dt(&rgb_lcd))return -ENODEV;
+    int rc=gpio_pin_configure_dt(&rgb_boost,GPIO_OUTPUT_INACTIVE);
+    if(!rc)rc=gpio_pin_configure_dt(&rgb_lcd,GPIO_OUTPUT_INACTIVE);
+    nrf54lm20a_usb_debug_printf("[RGB_RAIL] INIT boost=OFF lcd=OFF rc=%d",rc);
+    return rc;
+}
+static inline int rgb_rail_on(void)
+{
+    if(!rgb_rail_allowed())return -ECANCELED;
+    int rc=gpio_pin_set_dt(&rgb_lcd,0);
+    if(!rc)rc=gpio_pin_set_dt(&rgb_boost,1);
+    nrf54lm20a_usb_debug_printf("[RGB_RAIL] DCDC_EN=1 lcd=OFF rc=%d",rc);
+    /* Bench settling guard, not a voltage measurement. */
+    return rc;
+}
+static inline int rgb_rail_off(void)
+{
+    int rc=gpio_pin_set_dt(&rgb_boost,0);
+    nrf54lm20a_usb_debug_printf("[RGB_RAIL] DCDC_EN=0 rc=%d",rc);
+    return rc;
+}
+static inline bool rgb_probe_slot(unsigned int i){return i!=2u;}
+static inline uint8_t rgb_bench_pwm(uint8_t v){return (uint8_t)(v/10u);}
+#else
+static inline bool rgb_rail_allowed(void){return true;}
+static inline int rgb_rail_init(void){return 0;}
+static inline int rgb_rail_on(void){return 0;}
+static inline int rgb_rail_off(void){return 0;}
+static inline bool rgb_probe_slot(unsigned int i){(void)i;return true;}
+static inline uint8_t rgb_bench_pwm(uint8_t v){return v;}
+#endif
+#endif
