@@ -1,0 +1,44 @@
+/* JP_WIRELESS reviewed schematic mapping, compile-only.
+ * All nodes below are disabled. No GPIO or rail, bus, radio or LCD enable.
+ * Do not convert them to gpio-hogs. Driver activation requires separate review. */
+#include <zephyr/dt-bindings/gpio/gpio.h>
+/ {
+    wireless_bsp: wireless-bsp {
+        compatible = "zephyr,nrf54lm20a-wireless-bsp";
+        status = "disabled";
+        sw-status-gpios = <&gpio3 6 GPIO_ACTIVE_LOW>;
+        vbus-detect-gpios = <&gpio1 11 GPIO_ACTIVE_LOW>;
+        tier-select1-gpios = <&gpio2 9 GPIO_ACTIVE_HIGH>;
+        tier-select2-gpios = <&gpio2 10 GPIO_ACTIVE_HIGH>;
+        pwr-ctrl-gpios = <&gpio3 5 GPIO_ACTIVE_HIGH>;
+        dcdc-en-gpios = <&gpio3 9 GPIO_ACTIVE_HIGH>;
+        chg-en-gpios = <&gpio0 7 GPIO_ACTIVE_LOW>;
+        batfet-qon-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>; /* QON timing/polarity TBD */
+        pg-gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
+        vbat-int-gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+        chg-sense-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>;
+        alarm-gpios = <&gpio0 2 GPIO_ACTIVE_HIGH>; /* actual GPOUT polarity TBD */
+        hub-reset-gpios = <&gpio3 12 GPIO_ACTIVE_LOW>; /* timing/polarity TBD */
+        lcd-pwr-gpios = <&gpio3 10 GPIO_ACTIVE_HIGH>;
+        lcd-reset-gpios = <&gpio1 23 GPIO_ACTIVE_LOW>;
+        lcd-wake-gpios = <&gpio1 22 GPIO_ACTIVE_HIGH>; /* handshake TBD */
+        lcd-int-gpios = <&gpio1 19 GPIO_ACTIVE_HIGH>; /* handshake TBD */
+        lcd-spi-sel-gpios = <&gpio1 27 GPIO_ACTIVE_LOW>;
+        led-reset-gpios = <&gpio1 14 GPIO_ACTIVE_HIGH>;
+        enc-en-gpios = <&gpio2 0 GPIO_ACTIVE_HIGH>;
+        enc1-a-gpios = <&gpio0 0 GPIO_ACTIVE_HIGH>;
+        enc1-b-gpios = <&gpio0 1 GPIO_ACTIVE_HIGH>;
+        enc2-a-gpios = <&gpio0 9 GPIO_ACTIVE_HIGH>;
+        enc2-b-gpios = <&gpio0 8 GPIO_ACTIVE_HIGH>;
+        /* Bus pin descriptions only; no actual pinctrl or device enabled. */
+        led-sda-gpios = <&gpio1 12 GPIO_ACTIVE_HIGH>;
+        led-scl-gpios = <&gpio1 13 GPIO_ACTIVE_HIGH>;
+        battery-sda-gpios = <&gpio3 8 GPIO_ACTIVE_HIGH>;
+        battery-scl-gpios = <&gpio3 3 GPIO_ACTIVE_HIGH>;
+        lcd-spi-sck-gpios = <&gpio1 24 GPIO_ACTIVE_HIGH>;
+        lcd-spi-mosi-gpios = <&gpio1 25 GPIO_ACTIVE_HIGH>;
+        lcd-spi-miso-gpios = <&gpio1 26 GPIO_ACTIVE_HIGH>;
+        det-cc1-gpios = <&gpio1 0 GPIO_ACTIVE_HIGH>;
+        det-cc2-gpios = <&gpio1 31 GPIO_ACTIVE_HIGH>;
+    };
+};

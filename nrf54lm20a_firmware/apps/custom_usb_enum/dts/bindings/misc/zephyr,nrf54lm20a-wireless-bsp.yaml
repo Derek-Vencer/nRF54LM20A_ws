@@ -1,0 +1,103 @@
+description: Disabled JP Wireless hardware mapping (compile-only)
+compatible: "zephyr,nrf54lm20a-wireless-bsp"
+include: base.yaml
+properties:
+  sw-status-gpios:
+    type: phandle-array
+    required: true
+  vbus-detect-gpios:
+    type: phandle-array
+    required: true
+  tier-select1-gpios:
+    type: phandle-array
+    required: true
+  tier-select2-gpios:
+    type: phandle-array
+    required: true
+  pwr-ctrl-gpios:
+    type: phandle-array
+    required: true
+  dcdc-en-gpios:
+    type: phandle-array
+    required: true
+  chg-en-gpios:
+    type: phandle-array
+    required: true
+  batfet-qon-gpios:
+    type: phandle-array
+    required: true
+  pg-gpios:
+    type: phandle-array
+    required: true
+  vbat-int-gpios:
+    type: phandle-array
+    required: true
+  chg-sense-gpios:
+    type: phandle-array
+    required: true
+  alarm-gpios:
+    type: phandle-array
+    required: true
+  hub-reset-gpios:
+    type: phandle-array
+    required: true
+  lcd-pwr-gpios:
+    type: phandle-array
+    required: true
+  lcd-reset-gpios:
+    type: phandle-array
+    required: true
+  lcd-wake-gpios:
+    type: phandle-array
+    required: true
+  lcd-int-gpios:
+    type: phandle-array
+    required: true
+  lcd-spi-sel-gpios:
+    type: phandle-array
+    required: true
+  led-reset-gpios:
+    type: phandle-array
+    required: true
+  enc-en-gpios:
+    type: phandle-array
+    required: true
+  enc1-a-gpios:
+    type: phandle-array
+    required: true
+  enc1-b-gpios:
+    type: phandle-array
+    required: true
+  enc2-a-gpios:
+    type: phandle-array
+    required: true
+  enc2-b-gpios:
+    type: phandle-array
+    required: true
+  led-sda-gpios:
+    type: phandle-array
+    required: true
+  led-scl-gpios:
+    type: phandle-array
+    required: true
+  battery-sda-gpios:
+    type: phandle-array
+    required: true
+  battery-scl-gpios:
+    type: phandle-array
+    required: true
+  lcd-spi-sck-gpios:
+    type: phandle-array
+    required: true
+  lcd-spi-mosi-gpios:
+    type: phandle-array
+    required: true
+  lcd-spi-miso-gpios:
+    type: phandle-array
+    required: true
+  det-cc1-gpios:
+    type: phandle-array
+    required: true
+  det-cc2-gpios:
+    type: phandle-array
+    required: true

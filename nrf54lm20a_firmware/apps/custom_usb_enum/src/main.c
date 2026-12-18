@@ -11,6 +11,9 @@
 #include <zephyr/usb/class/usbd_hid.h>
 #include "hid_report.h"
 #include "debug_hid.h"
+#ifdef NRF54LM20A_PLATFORM_POLICY
+#include "platform_policy.h"
+#endif
 #if NRF54LM20A_RAW_API
 #include "raw_api_hid.h"
 #include "raw_api.h"
@@ -429,6 +432,12 @@ int main(void)
     int rc = nrf54lm20a_hid_selftest();
     if (rc) { printk("[HID_SELFTEST] FAIL line=%d\n", rc); return 1; }
     printk("[HID_SELFTEST] PASS (report encoding only)\n");
+#ifdef NRF54LM20A_PLATFORM_POLICY
+    printk("[BOOT] sku=%s; USB debug output=1\n", NRF54LM20A_BUILD_SKU);
+    rc = nrf54lm20a_platform_selftest();
+    if (rc) { printk("[PLATFORM_SELFTEST] FAIL line=%d\n", rc); return 1; }
+    printk("[PLATFORM_SELFTEST] PASS (synthetic mode/layout/shared rail intent only)\n");
+#endif
 #if NRF54LM20A_MATRIX_GPIO
     rc = nrf54lm20a_probe_selftest();
     if (rc) { printk("[MATRIX_PROBE_SELFTEST] FAIL line=%d\n", rc); return 1; }

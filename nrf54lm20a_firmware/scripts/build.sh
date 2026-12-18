@@ -6,12 +6,22 @@ app="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 sdk="${NRF54LM20A_SDK_ROOT:-$HOME/ncs/v3.4.3}"
 out="${NRF54LM20A_BUILD_ROOT:-$HOME/nrf54lm20a_build}"
 role="${1:-all}"
+# Explicit SKU aliases; legacy role names and output locations stay intact.
+unset NRF54LM20A_BUILD_SKU
+sku=LEGACY
+case "$role" in
+    JP_WIRE) sku=JP_WIRE; role=custom-usb-dfu-debug ;;
+    JP_WIRELESS) sku=JP_WIRELESS; role=wireless-bsp ;;
+esac
+if [[ "$sku" != LEGACY ]]; then
+    export NRF54LM20A_BUILD_SKU="$sku" NRF54LM20A_USB_DEBUG_LOG=1
+fi
 dk="nrf54lm20dk/nrf54lm20a/cpuapp"
 custom="nrf54lm20a_kbd/nrf54lm20a/cpuapp"
 
 case "$role" in
-    all|regression|keyboard|dongle|custom-keyboard|usb-dk|usb-dk-8k|ble-dk|rf-ptx-dk|rf-prx-dk|dongle-bridge-dk|custom-usb-enum|custom-usb-hs|custom-usb-debug|custom-matrix-debug|custom-encoder-debug|custom-keymap-debug|custom-api-debug|custom-storage-debug|custom-keyboard-test-debug|custom-usb-dfu-debug) ;;
-    *) echo "Usage: bash scripts/build.sh [all|regression|keyboard|dongle|custom-keyboard|usb-dk|usb-dk-8k|ble-dk|rf-ptx-dk|rf-prx-dk|dongle-bridge-dk|custom-usb-enum|custom-usb-hs|custom-usb-debug|custom-matrix-debug|custom-encoder-debug|custom-keymap-debug|custom-api-debug|custom-storage-debug|custom-keyboard-test-debug|custom-usb-dfu-debug]" >&2; exit 2 ;;
+    all|regression|wireless-bsp|keyboard|dongle|custom-keyboard|usb-dk|usb-dk-8k|ble-dk|rf-ptx-dk|rf-prx-dk|dongle-bridge-dk|custom-usb-enum|custom-usb-hs|custom-usb-debug|custom-matrix-debug|custom-encoder-debug|custom-keymap-debug|custom-api-debug|custom-storage-debug|custom-keyboard-test-debug|custom-usb-dfu-debug) ;;
+    *) echo "Usage: bash scripts/build.sh [JP_WIRE|JP_WIRELESS|all|regression|keyboard|dongle|custom-keyboard|usb-dk|usb-dk-8k|ble-dk|rf-ptx-dk|rf-prx-dk|dongle-bridge-dk|custom-usb-enum|custom-usb-hs|custom-usb-debug|custom-matrix-debug|custom-encoder-debug|custom-keymap-debug|custom-api-debug|custom-storage-debug|custom-keyboard-test-debug|custom-usb-dfu-debug]" >&2; exit 2 ;;
 esac
 command -v west >/dev/null || {
     echo "ERROR: launch Nordic v3.4.3 toolchain shell first." >&2; exit 1;
@@ -76,11 +86,19 @@ case "$role" in
     custom-api-debug) build_one "$custom" custom_usb_enum keyboard_custom_api_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON -DNRF54LM20A_ENCODER_GPIO=ON -DNRF54LM20A_KEYMAP_HID=ON -DNRF54LM20A_RAW_API=ON ;;
     custom-storage-debug) build_one "$custom" custom_usb_enum keyboard_custom_storage_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON -DNRF54LM20A_ENCODER_GPIO=ON -DNRF54LM20A_KEYMAP_HID=ON -DNRF54LM20A_RAW_API=ON -DNRF54LM20A_KEYMAP_STORAGE=ON ;;
     custom-keyboard-test-debug) build_one "$custom" custom_usb_enum keyboard_custom_keyboard_test_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON -DNRF54LM20A_ENCODER_GPIO=ON -DNRF54LM20A_KEYMAP_HID=ON -DNRF54LM20A_RAW_API=ON -DNRF54LM20A_KEYMAP_STORAGE=ON -DNRF54LM20A_ENCODER_REMAP=ON ;;
+    wireless-bsp)
+        [[ "$sku" == JP_WIRELESS ]] || { echo "Use JP_WIRELESS"; exit 2; }
+        # Do not activate physical USB/GPIO/radio or PWR/charger/LED/LCD.
+        export NRF54LM20A_USB_TEST_ENABLE=0 NRF54LM20A_RGB_TEST_ENABLE=0
+        export NRF54LM20A_MATRIX_TEST_ENABLE=0 NRF54LM20A_MATRIX_FULL_R=0
+        build_one "$custom" custom_usb_enum JP_WIRELESS -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON
+        ;;
     custom-usb-dfu-debug)
         [[ "${NRF54LM20A_USB_DFU_TEST_ENABLE:-0}" == 1 ]] || { echo "Explicit DFU test enable required"; exit 2; }
         key="${NRF54LM20A_DFU_SIGN_KEY:?Set absolute path to private P-256 lab signing key}"
         [[ "$key" = /* && -f "$key" ]] || { echo "Invalid signing key path"; exit 2; }
         dest="$out/keyboard_custom_usb_dfu_debug"
+        if [[ "$sku" == JP_WIRE ]]; then dest="$out/JP_WIRE"; fi
         mkdir -p "$dest-private"
         export NRF54LM20A_DFU_PUBLIC_HEADER="$dest-private/dfu_public.h"
         python3 "$app/scripts/dfu_package.py" public "$key" "$NRF54LM20A_DFU_PUBLIC_HEADER"
