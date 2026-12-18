@@ -1,1 +1,1 @@
-0.3.0.1 - Wireless GPIO Input and USB Debug Bring-up
+0.3.0.3 - Wireless DFU reconnect and battery path diagnostics

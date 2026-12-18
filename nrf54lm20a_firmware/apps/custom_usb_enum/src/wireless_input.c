@@ -116,11 +116,18 @@ void wireless_input_service(int64_t now, bool usb_configured)
         if (gpio_input_filter_step(&filtered, raw, valid)) dirty = true;
     }
 #ifdef NRF54LM20A_WIRELESS_POWER_LAB
-    wireless_power_service(now, wl_mode(filtered.stable, filtered.valid, raw, valid));
+    wireless_power_service(now, wl_mode(filtered.stable, filtered.valid, raw, valid), usb_configured);
 #endif
     if (usb_configured != usb_seen) {
         usb_seen = usb_configured;
         dirty = true;
+        nrf54lm20a_usb_debug_printf("[WIRELESS_POWER] USB_EDGE cfg=%u SW_RAW=%c VBUS_RAW=%c VBUS_STABLE=%c PG_RAW=%c PWR_CTRL=UNTOUCHED PWR_EN=SCOPE",
+            (unsigned)usb_configured, level(raw, valid, SW), level(raw, valid, VBUS),
+            level(filtered.stable, filtered.valid, VBUS), level(raw, valid, PG));
+        report(usb_configured);
+        dirty = false;
+        last_report = now;
+        next_report = now + PERIODIC_LOG_MS;
     }
     if (now >= next_report || (dirty && now - last_report >= CHANGE_LOG_MS)) {
         report(usb_configured);

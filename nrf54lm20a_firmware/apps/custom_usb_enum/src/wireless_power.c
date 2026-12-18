@@ -57,7 +57,7 @@ void wireless_power_init(void)
     printk("[WIRELESS_POWER] INIT CE_INHIBIT rc=%d readback=%u i2c_ready=%u PWR_CTRL=UNTOUCHED QON=UNTOUCHED\n",
         rc, (unsigned)charge_disabled_pin(), (unsigned)device_is_ready(bus));
 }
-void wireless_power_service(int64_t now, enum wl_supply_mode mode)
+void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_configured)
 {
     static const char *const names[] = {"UNKNOWN","USB","WIRELESS_USB","BATTERY_REQUEST","OFF_REQUEST"};
     if (mode == WL_UNKNOWN || (now < next_poll && mode == last_mode)) return;
@@ -73,7 +73,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode)
     if (!rc && !wl_id_ok(id)) rc = -ENODEV;
     if (!rc) rc = rd8(CTRL1, &ctrl1);
     if (!rc) rc = rd8(CTRL3, &ctrl3);
-    if (!rc && wl_can_write(mode, charge_disabled_pin(), wireless_input_vbus_present())) {
+    if (!rc && usb_configured && wl_can_write(mode, charge_disabled_pin(), wireless_input_vbus_present())) {
         rc = update_ctrl(CTRL1, ctrl1, wl_ctrl1_inhibit(ctrl1), &ctrl1, mode);
         if (!rc) rc = update_ctrl(CTRL3, ctrl3, wl_ctrl3_normal(ctrl3), &ctrl3, mode);
     }
@@ -89,15 +89,25 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode)
             names[mode], (unsigned)id, (unsigned)ctrl1, (unsigned)ctrl3,
             normal ? "NORMAL" : "NOT_NORMAL", (unsigned)st0, (unsigned)st1, (unsigned)fault);
     }
-    uint16_t mv=0, flags=0, current=0, soc=0;
-    int grc = gauge16(0x04, &mv);
-    if (!grc) grc = gauge16(0x06, &flags);
-    if (!grc) grc = gauge16(0x10, &current);
-    if (!grc) grc = gauge16(0x1c, &soc);
-    if (grc) {
-        nrf54lm20a_usb_debug_printf("[WIRELESS_POWER] U8 read rc=%d", grc);
-    } else {
+    /* BQ27427 standard commands: read only, one command per 2 s at most.
+     * Track failing register separately, preserving the other diagnostics.
+     * Never enter CFGUPDATE or unseal the gauge. */
+    static const uint8_t regs[] = {0x04, 0x06, 0x10, 0x1c};
+    static const char *const labels[] = {"VOLT", "FLAGS", "AVG_CURRENT", "SOC"};
+    static uint16_t values[4];
+    static uint8_t index, valid;
+    static int64_t next_gauge;
+    if (now < next_gauge) return;
+    next_gauge = now + 2000;
+    int grc = gauge16(regs[index], &values[index]);
+    if (grc) valid &= (uint8_t)~(1u << index);
+    else valid |= (uint8_t)(1u << index);
+    nrf54lm20a_usb_debug_printf("[WIRELESS_POWER] U8 addr=0x55 reg=0x%02x %s rc=%d raw=0x%04x valid=0x%02x",
+        (unsigned)regs[index], labels[index], grc,
+        grc ? 0u : (unsigned)values[index], (unsigned)valid);
+    index = (uint8_t)((index + 1u) % 4u);
+    if (index == 0 && valid == 0x0f) {
         nrf54lm20a_usb_debug_printf("[WIRELESS_POWER] U8 mV=%u mA=%d SOC_RAW=%u FLAGS=0x%04x gauge_model=UNVERIFIED",
-            (unsigned)mv, (int)(int16_t)current, (unsigned)soc, (unsigned)flags);
+            (unsigned)values[0], (int)(int16_t)values[2], (unsigned)values[3], (unsigned)values[1]);
     }
 }
