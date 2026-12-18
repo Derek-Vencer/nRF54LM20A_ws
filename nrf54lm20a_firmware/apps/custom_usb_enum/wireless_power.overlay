@@ -1,4 +1,4 @@
-/* External 4.7k pull-ups to 1.9 V. No power-hold or QON output. */
+/* External 4.7k pull-ups to 1.9 V. Power hold is controlled by wireless_power.c; no QON output. */
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/i2c/i2c.h>
 / {

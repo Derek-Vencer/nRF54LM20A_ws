@@ -128,7 +128,7 @@ void wireless_input_service(int64_t now, bool usb_configured)
     if (usb_configured != usb_seen) {
         usb_seen = usb_configured;
         dirty = true;
-        nrf54lm20a_usb_debug_printf("[WIRELESS_POWER] USB_EDGE cfg=%u SW_RAW=%c VBUS_RAW=%c VBUS_STABLE=%c PG_RAW=%c PWR_CTRL=UNTOUCHED PWR_EN=SCOPE",
+        nrf54lm20a_usb_debug_printf("[WIRELESS_POWER] USB_EDGE cfg=%u SW_RAW=%c VBUS_RAW=%c VBUS_STABLE=%c PG_RAW=%c PWR_EN=SCOPE",
             (unsigned)usb_configured, level(raw, valid, SW), level(raw, valid, VBUS),
             level(filtered.stable, filtered.valid, VBUS), level(raw, valid, PG));
         report(usb_configured);
@@ -161,4 +161,15 @@ bool wireless_input_usb_mode(void)
         (configured & filtered.valid & B(SW)) &&
         (filtered.stable & B(SW)) &&
         gpio_pin_get_raw(pins[SW].port,pins[SW].pin)==1;
+}
+
+bool wireless_input_wireless_switch(void)
+{
+    return (configured & filtered.valid & B(SW)) &&
+        !(filtered.stable & B(SW)) &&
+        gpio_pin_get_raw(pins[SW].port,pins[SW].pin)==0;
+}
+int wireless_input_pg_raw(void)
+{
+    return (configured & B(PG)) ? gpio_pin_get_raw(pins[PG].port,pins[PG].pin) : -1;
 }

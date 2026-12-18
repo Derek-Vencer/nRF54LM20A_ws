@@ -6,4 +6,8 @@ void wireless_input_init(void);
 void wireless_input_service(int64_t now, bool usb_configured);
 bool wireless_input_vbus_present(void);
 bool wireless_input_usb_mode(void);
+/* Validated slide-switch position, independent of VBUS. */
+bool wireless_input_wireless_switch(void);
+/* Raw PG level (active low); negative if unavailable. */
+int wireless_input_pg_raw(void);
 #endif

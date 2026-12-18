@@ -13,12 +13,26 @@ int main(void)
         assert(!wl_can_write(modes[i],true,false));
     }
     for (unsigned v=0; v<256; v++) {
-        assert((wl_ctrl1_inhibit(v)&0x64u)==0);
-        assert((wl_ctrl1_inhibit(v)&~0x64u)==(v&~0x64u));
+        assert((wl_ctrl1_inhibit(v)&0x7cu)==0);
+        assert((wl_ctrl1_inhibit(v)&~0x7cu)==(v&~0x7cu));
         assert((wl_ctrl3_normal(v)&0x4bu)==0);
         assert((wl_ctrl3_normal(v)&~0x4bu)==(v&~0x4bu));
     }
     assert(wl_id_ok(2) && !wl_id_ok(0) && !wl_id_ok(0x0a) && !wl_id_ok(0xff));
+    assert(wl_hold_wanted(false,true,true));
+    assert(wl_hold_wanted(true,true,false)); /* VBUS transition */
+    assert(!wl_hold_wanted(true,false,true)); /* raw switch release */
+    assert(!wl_hold_wanted(false,true,false));
+    assert(wl_path_normal(0x81,0x04,0));
+    assert(!wl_path_normal(0xa1,0x04,0));
+    assert(!wl_path_normal(0x81,0x06,0));
+    assert(!wl_path_normal(0x81,0x04,0x40));
+    assert(wl_source_eval(WL_WIRELESS_USB,0,1,4,0)==WL_SOURCE_USB);
+    assert(wl_source_eval(WL_BATTERY_REQUEST,1,0,4,0x80)==WL_SOURCE_BATTERY_CANDIDATE);
+    assert(wl_source_eval(WL_BATTERY_REQUEST,0,0,4,0)==WL_SOURCE_UNKNOWN);
+    assert(wl_source_eval(WL_BATTERY_REQUEST,1,1,4,0)==WL_SOURCE_UNKNOWN);
+    assert(wl_source_eval(WL_UNKNOWN,1,0,4,0)==WL_SOURCE_UNKNOWN);
+    assert(wl_source_eval(WL_BATTERY_REQUEST,1,0,4,0x40)==WL_SOURCE_UNKNOWN);
     puts("WIRELESS_POWER_POLICY_SELFTEST PASS");
     return 0;
 }
