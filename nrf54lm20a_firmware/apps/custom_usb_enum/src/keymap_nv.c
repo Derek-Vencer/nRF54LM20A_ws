@@ -295,7 +295,13 @@ void km_nv_status(void)
 }
 
 #if NRF54LM20A_USB_DFU
+#ifdef NRF54LM20A_WIRELESS_FULL
+/* Retain the diagnostic SKU's signed trial manifest across 0.3.0.3 -> full.
+ * One ZMS owner only; no second mount of this partition. */
+#define DFU_META_ID UINT32_C(0x57444631)
+#else
 #define DFU_META_ID UINT32_C(0x4b444631)
+#endif
 bool km_nv_dfu_ready(void)
 {
     return store.ready&&!store.blocked&&!store.dirty&&!store.error;

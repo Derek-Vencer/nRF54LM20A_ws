@@ -125,8 +125,19 @@ void raw_api_hid_service(bool active)
         struct request r;
         if(!pop(&r))break;
         if(r.generation!=snapshot(&rdy)||!rdy)continue;
-#ifdef NRF54LM20A_WIRELESS_DFU
         int rc;
+        /* Read-only explicit SKU/capability marker. Independent of cached USB strings. */
+        if(r.bytes[0]==0xfa && r.bytes[1]==0x02){
+            memset(pending,0,sizeof(pending));
+            memcpy(pending,"CAP\x01",4);
+#ifdef NRF54LM20A_WIRELESS_INPUT_LAB
+            pending[4]=1;
+#endif
+            pending[5]=NRF54LM20A_KEYMAP_HID;
+            pending[6]=NRF54LM20A_RGB_LAB;
+            rc=1;
+        }else {
+#ifdef NRF54LM20A_WIRELESS_DFU
         if(r.bytes[0]==0xfa && r.bytes[1]==0x01){
             memset(pending,0,sizeof(pending));
             static const char fw[]="FW " NRF54LM20A_FW_VERSION;
@@ -135,8 +146,9 @@ void raw_api_hid_service(bool active)
             rc=1;
         }else rc=dfu_usb_api(r.bytes,r.len,pending);
 #else
-        int rc=km_lab_api(r.bytes,r.len,pending);
+        rc=km_lab_api(r.bytes,r.len,pending);
 #endif
+        }
         if(rc<0){
             atomic_inc(&rejected);
             nrf54lm20a_usb_debug_printf("[API] reject cmd=%02x rc=%d",r.bytes[1],rc);

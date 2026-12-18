@@ -1,1 +1,1 @@
-0.3.0.3 - Wireless DFU reconnect and battery path diagnostics
+0.3.0.4 - Wireless JP USB keyboard and power-transition diagnostics; RGB blocked

@@ -1,5 +1,6 @@
 /* Wireless PCBA input diagnostics. The separately gated power lab consumes
  * validated samples; this module itself does not control rails or charging. */
+#include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
@@ -89,6 +90,15 @@ static void report(bool usb_configured)
         level(filtered.stable, filtered.valid, TIER1),
         level(filtered.stable, filtered.valid, TIER2),
         layout_name(), mode_name(), (unsigned int)usb_configured);
+#ifdef NRF54LM20A_WIRELESS_FULL
+    nrf54lm20a_usb_debug_printf("[LAYOUT] detected=%s active=JP override=1",layout_name());
+#endif
+    const bool known=(filtered.valid & (B(SW)|B(VBUS)))==(B(SW)|B(VBUS));
+    const bool cable=known && !(filtered.stable & B(VBUS));
+    const bool wireless=known && !(filtered.stable & B(SW));
+    nrf54lm20a_usb_debug_printf("[WIRELESS_SUPPLY] t=%ums intent=%s usb_cfg=%u vbus=%c pg=%c source=UNVERIFIED",
+        (unsigned)k_uptime_get(), !known ? "UNKNOWN" : cable ? "USB_PRESENT" : wireless ? "BATTERY_REQUEST" : "OFF_REQUEST",
+        (unsigned)usb_configured,level(raw,valid,VBUS),level(raw,valid,PG));
     nrf54lm20a_usb_debug_printf(
         "[WIRELESS_POWER] PG=%c VBAT_INT=%c CHG_SENSE=%c ALARM=%c raw=0x%02x valid=0x%02x stable=0x%02x stable_valid=0x%02x cfg=0x%02x read_err=%u int_fall_sampled=%u",
         level(raw, valid, PG), level(raw, valid, VBAT_INT),
@@ -115,9 +125,6 @@ void wireless_input_service(int64_t now, bool usb_configured)
         raw = new_raw; valid = new_valid;
         if (gpio_input_filter_step(&filtered, raw, valid)) dirty = true;
     }
-#ifdef NRF54LM20A_WIRELESS_POWER_LAB
-    wireless_power_service(now, wl_mode(filtered.stable, filtered.valid, raw, valid), usb_configured);
-#endif
     if (usb_configured != usb_seen) {
         usb_seen = usb_configured;
         dirty = true;
@@ -135,6 +142,9 @@ void wireless_input_service(int64_t now, bool usb_configured)
         last_report = now;
         next_report = now + PERIODIC_LOG_MS;
     }
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+    wireless_power_service(now, wl_mode(filtered.stable, filtered.valid, raw, valid), usb_configured);
+#endif
 }
 
 /* DFU gate: validated sample AND immediate physical level, main-loop only. */
@@ -143,4 +153,12 @@ bool wireless_input_vbus_present(void)
     return (configured & filtered.valid & B(VBUS)) &&
         !(filtered.stable & B(VBUS)) &&
         gpio_pin_get_raw(pins[VBUS].port, pins[VBUS].pin)==0;
+}
+
+bool wireless_input_usb_mode(void)
+{
+    return wireless_input_vbus_present() &&
+        (configured & filtered.valid & B(SW)) &&
+        (filtered.stable & B(SW)) &&
+        gpio_pin_get_raw(pins[SW].port,pins[SW].pin)==1;
 }

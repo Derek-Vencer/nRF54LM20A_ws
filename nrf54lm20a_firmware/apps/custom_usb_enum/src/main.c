@@ -93,7 +93,9 @@ USBD_DEVICE_DEFINE(enum_usbd, DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)),
                    NRF54LM20A_USB_VID, NRF54LM20A_USB_PID);
 USBD_DESC_LANG_DEFINE(enum_lang);
 USBD_DESC_MANUFACTURER_DEFINE(enum_mfr, "nRF54LM20A Lab");
-#if defined(NRF54LM20A_WIRELESS_INPUT_LAB)
+#if defined(NRF54LM20A_WIRELESS_FULL)
+USBD_DESC_PRODUCT_DEFINE(enum_product, "nRF54LM20A Wireless JP Keyboard");
+#elif defined(NRF54LM20A_WIRELESS_INPUT_LAB)
 USBD_DESC_PRODUCT_DEFINE(enum_product, "nRF54LM20A Wireless GPIO Debug");
 #elif NRF54LM20A_KEYMAP_HID
 USBD_DESC_PRODUCT_DEFINE(enum_product, "nRF54LM20A USB Keymap Lab");
@@ -437,7 +439,7 @@ bool dfu_lab_link_ok(uint32_t e)
 {
     return (uint32_t)atomic_get(&epoch)==e&&atomic_get(&enabled)&&atomic_get(&ready)&&
         atomic_get(&configuration)&&!atomic_get(&fault)&&!usbd_is_suspended(&enum_usbd)
-#ifdef NRF54LM20A_WIRELESS_DFU
+#ifdef NRF54LM20A_WIRELESS_INPUT_LAB
         && wireless_input_vbus_present()
 #endif
         ;
@@ -524,12 +526,27 @@ int main(void)
     int64_t last_ms = 0;
 #endif
     int64_t next_log = k_uptime_get() + 2000;
+#ifdef NRF54LM20A_WIRELESS_FULL
+    bool previous_usb_mode=false;
+#endif
     for (;;) {
         atomic_val_t current = atomic_get(&epoch);
         int64_t now = k_uptime_get();
 #ifdef NRF54LM20A_WIRELESS_INPUT_LAB
         wireless_input_service(now, atomic_get(&configuration) &&
             !atomic_get(&fault) && !usbd_is_suspended(&enum_usbd));
+#endif
+        bool keyboard_mode=true;
+        (void)keyboard_mode;
+#ifdef NRF54LM20A_WIRELESS_FULL
+        keyboard_mode=wireless_input_usb_mode();
+        if(keyboard_mode!=previous_usb_mode){
+            nrf54lm20a_encoder_gpio_service(false,now);
+            nrf54lm20a_matrix_gpio_service(false,now);
+            km_lab_reset(); /* queue release reports before disabling scanning */
+            previous_usb_mode=keyboard_mode;
+            nrf54lm20a_usb_debug_printf("[WIRELESS_MODE] USB_KEYBOARD=%u; radio inactive", (unsigned)keyboard_mode);
+        }
 #endif
         if (current != seen) {
 #if NRF54LM20A_RGB_LAB
@@ -611,17 +628,17 @@ int main(void)
             nrf54lm20a_usb_debug_pump();
 #endif
 #if NRF54LM20A_MATRIX_GPIO
-        nrf54lm20a_matrix_gpio_service(atomic_get(&enabled) && atomic_get(&ready) &&
+        nrf54lm20a_matrix_gpio_service(keyboard_mode && atomic_get(&enabled) && atomic_get(&ready) &&
             atomic_get(&configuration) && !atomic_get(&fault) &&
             !usbd_is_suspended(&enum_usbd), now);
 #endif
 #if NRF54LM20A_ENCODER_GPIO
-        nrf54lm20a_encoder_gpio_service(atomic_get(&enabled) && atomic_get(&ready) &&
+        nrf54lm20a_encoder_gpio_service(keyboard_mode && atomic_get(&enabled) && atomic_get(&ready) &&
             atomic_get(&configuration) && !atomic_get(&fault) &&
             !usbd_is_suspended(&enum_usbd), now);
 #endif
 #if NRF54LM20A_KEYMAP_STORAGE
-        km_lab_macro_service(atomic_get(&enabled) && atomic_get(&ready) &&
+        km_lab_macro_service(keyboard_mode && atomic_get(&enabled) && atomic_get(&ready) &&
             atomic_get(&configuration) && !atomic_get(&fault) && !atomic_get(&busy) &&
             !usbd_is_suspended(&enum_usbd) && atomic_get(&epoch)==current);
 #endif
@@ -637,7 +654,7 @@ int main(void)
             atomic_get(&configuration) && !atomic_get(&fault) && !usbd_is_suspended(&enum_usbd));
 #endif
 #if NRF54LM20A_KEYMAP_STORAGE
-        km_lab_storage_service(atomic_get(&enabled) && atomic_get(&ready) &&
+        km_lab_storage_service(keyboard_mode && atomic_get(&enabled) && atomic_get(&ready) &&
             atomic_get(&configuration) && !atomic_get(&fault) && !atomic_get(&busy) &&
             !usbd_is_suspended(&enum_usbd) && atomic_get(&epoch)==current);
 #endif

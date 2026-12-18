@@ -88,7 +88,19 @@ case "$role" in
     custom-keyboard-test-debug) build_one "$custom" custom_usb_enum keyboard_custom_keyboard_test_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON -DNRF54LM20A_ENCODER_GPIO=ON -DNRF54LM20A_KEYMAP_HID=ON -DNRF54LM20A_RAW_API=ON -DNRF54LM20A_KEYMAP_STORAGE=ON -DNRF54LM20A_ENCODER_REMAP=ON ;;
     wireless-bsp)
         [[ "$sku" == JP_WIRELESS ]] || { echo "Use JP_WIRELESS"; exit 2; }
-        export NRF54LM20A_RGB_TEST_ENABLE=0 NRF54LM20A_MATRIX_TEST_ENABLE=0 NRF54LM20A_MATRIX_FULL_R=0
+        case "${NRF54LM20A_WIRELESS_FULL_TEST_ENABLE:-0}" in
+            0) export NRF54LM20A_MATRIX_TEST_ENABLE=0 NRF54LM20A_MATRIX_FULL_R=0 ;;
+            1)
+                [[ "${NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE:-0}" == 1 && "${NRF54LM20A_WIRELESS_POWER_TEST_ENABLE:-0}" == 1 ]] || { echo "Full JP requires input and power test enable"; exit 2; }
+                export NRF54LM20A_MATRIX_TEST_ENABLE=1 NRF54LM20A_MATRIX_FULL_R=1
+                export NRF54LM20A_ENCODER_TEST_ENABLE=1 NRF54LM20A_ENCODER_REMAP_TEST_ENABLE=1
+                export NRF54LM20A_KEYMAP_TEST_ENABLE=1 NRF54LM20A_RAW_API_TEST_ENABLE=1 NRF54LM20A_STORAGE_TEST_ENABLE=1
+                ;;
+            *) echo "WIRELESS_FULL_TEST_ENABLE must be 0 or 1"; exit 2 ;;
+        esac
+        # Wireless RGB cannot be activated until channel mapping and boost sequence are verified.
+        [[ "${NRF54LM20A_WIRELESS_RGB_TEST_ENABLE:-0}" == 0 ]] || { echo "Wireless RGB verification pending: do not enable boost"; exit 2; }
+        export NRF54LM20A_RGB_TEST_ENABLE=0
         case "${NRF54LM20A_WIRELESS_POWER_TEST_ENABLE:-0}" in
             0) ;;
             1) [[ "${NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE:-0}" == 1 ]] || { echo "Power lab requires signed input lab"; exit 2; } ;;

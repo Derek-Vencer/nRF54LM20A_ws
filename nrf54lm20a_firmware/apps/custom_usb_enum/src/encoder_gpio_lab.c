@@ -54,6 +54,12 @@ static unsigned int raw_budget, step_budget;
  * The full matrix R mask is reserved even in partial-R mode. */
 static int validate(void)
 {
+#ifdef NRF54LM20A_WIRELESS_FULL
+    const uint8_t expected[]={0,1,9,8};
+    for(unsigned int i=0;i<4;++i)
+        if(pins[i].port!=DEVICE_DT_GET(DT_NODELABEL(gpio0)) || pins[i].pin!=expected[i])return -EINVAL;
+    if(en.port!=DEVICE_DT_GET(DT_NODELABEL(gpio2)) || en.pin!=0)return -EINVAL;
+#endif
     const struct gpio_dt_spec *all[5] = { &pins[0], &pins[1], &pins[2], &pins[3], &en };
     for (unsigned int i = 0; i < ARRAY_SIZE(all); ++i) {
         const struct gpio_dt_spec *p = all[i];
