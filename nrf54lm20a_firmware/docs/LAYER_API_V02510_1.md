@@ -1,0 +1,9 @@
+# Active layer API lab v0.2.5.10.1
+
+Baseline 0b9d87f16b4dbf953f2d5762e819edefc392a7c4; prior profile/base keymap hardware tests passed. Dedicated lab extension, not verified Cushion98 protocol. Retain VID/PID, FF60:0061, 32-byte payload, no report ID, existing custom-api-debug target. No descriptor changes; bcdDevice remains 0260. Version FA 01 now returns FW 0.2.5.10.1.
+
+- FA 61 LL: set override 00/01/02 (effective masks 01/03/07) or FF (Auto, restore physical Fn/Fn+M1). No SET reply; verify via FA 69.
+- FA 69: 32-byte zero-padded reply: highest effective layer, effective mask, forced layer (FF=Auto), active profile (1..3), 4C 59 01.
+- FA 68: existing pp/mask/layer/KM01 bytes 0..5 unchanged; add 4C 59 01 and forced layer at bytes 6..9. Older clients continue to read original fields; new client probes marker before sending extension commands. Original Single Key editor remains separate.
+- Forced L0/1/2 overrides physical layer selection while enabled. Higher layers fall back through lower layers. Physical controls already latched on press remain tracked; Auto recomputes from the held actions. Held ordinary keys keep their press-time actions until release. Override remains across profile changes to test all nine maps, and clears on reset, USB link epoch or keymap fault. RAM only, never writes flash. Reject invalid layer values and SET while keymap faulted.
+- Existing API command set unchanged. No production use or compatibility claim for new command numbers beyond the reference app (no such layer commands found in its source). No log level/polling change. Build using previous private headers and environment with new build root; scripts/test_raw_api.sh exercises all nine selections, invalid values, latch, Auto restoration and reset. Full NCS build/physical USB tests pending.

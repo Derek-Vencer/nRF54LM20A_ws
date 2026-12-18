@@ -1,0 +1,15 @@
+description: Opt-in CHROMA I2C lighting bench hardware
+compatible: "zephyr,rgb-chroma-lab"
+include: base.yaml
+properties:
+  bus:
+    type: phandle
+    required: true
+  enable-gpios:
+    type: phandle-array
+    required: true
+    description: Shared active-high SDB, must be low when disabled.
+  addresses:
+    type: array
+    required: true
+    description: Four distinct 7-bit addresses, two 216 drivers then two alternate 108 addresses.

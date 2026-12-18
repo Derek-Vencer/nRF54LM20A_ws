@@ -1,0 +1,11 @@
+/ {
+    hid_raw_api: hid_raw_api {
+        compatible = "zephyr,hid-device";
+        label = "nRF54LM20A RawHID API";
+        protocol-code = "none";
+        in-report-size = <32>;
+        in-polling-period-us = <1000>;
+        out-report-size = <32>;
+        out-polling-period-us = <1000>;
+    };
+};

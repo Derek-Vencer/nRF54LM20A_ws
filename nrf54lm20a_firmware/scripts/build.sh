@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Build only. Never flashes or changes SDK contents.
+set -euo pipefail
+
+app="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+sdk="${NRF54LM20A_SDK_ROOT:-$HOME/ncs/v3.4.3}"
+out="${NRF54LM20A_BUILD_ROOT:-$HOME/nrf54lm20a_build}"
+role="${1:-all}"
+dk="nrf54lm20dk/nrf54lm20a/cpuapp"
+custom="nrf54lm20a_kbd/nrf54lm20a/cpuapp"
+
+case "$role" in
+    all|regression|keyboard|dongle|custom-keyboard|usb-dk|usb-dk-8k|ble-dk|rf-ptx-dk|rf-prx-dk|dongle-bridge-dk|custom-usb-enum|custom-usb-hs|custom-usb-debug|custom-matrix-debug|custom-encoder-debug|custom-keymap-debug|custom-api-debug|custom-storage-debug|custom-keyboard-test-debug|custom-usb-dfu-debug) ;;
+    *) echo "Usage: bash scripts/build.sh [all|regression|keyboard|dongle|custom-keyboard|usb-dk|usb-dk-8k|ble-dk|rf-ptx-dk|rf-prx-dk|dongle-bridge-dk|custom-usb-enum|custom-usb-hs|custom-usb-debug|custom-matrix-debug|custom-encoder-debug|custom-keymap-debug|custom-api-debug|custom-storage-debug|custom-keyboard-test-debug|custom-usb-dfu-debug]" >&2; exit 2 ;;
+esac
+command -v west >/dev/null || {
+    echo "ERROR: launch Nordic v3.4.3 toolchain shell first." >&2; exit 1;
+}
+[[ -d "$sdk/nrf" && -d "$sdk/zephyr" ]] || {
+    echo "ERROR: SDK not found: $sdk" >&2; exit 1;
+}
+revision="$(git -C "$sdk/nrf" rev-parse HEAD)"
+expected="$(git -C "$sdk/nrf" rev-parse 'refs/tags/v3.4.3^{commit}')" || {
+    echo "ERROR: Cannot verify NCS v3.4.3 tag." >&2; exit 1;
+}
+[[ "$revision" == "$expected" ]] || {
+    echo "ERROR: SDK HEAD is not v3.4.3." >&2; exit 1;
+}
+cd "$sdk"
+sdk="$(pwd -P)"
+[[ "$(west topdir)" == "$sdk" ]] || {
+    echo "ERROR: west workspace does not match SDK directory." >&2; exit 1;
+}
+mkdir -p "$out"
+out="$(cd -- "$out" && pwd -P)"
+
+build_one() {
+    local target="$1" name="$2" dest="$3"
+    shift 3
+    echo "=== $name | $target ==="
+    west build -p always --no-sysbuild -b "$target" -d "$out/$dest" "$app/apps/$name" "$@"
+    test -s "$out/$dest/zephyr/zephyr.hex"
+    ls -lh "$out/$dest/zephyr/zephyr.hex"
+}
+case "$role" in
+    regression)
+        build_one "$dk" keyboard keyboard
+        build_one "$dk" dongle dongle
+        build_one "$custom" keyboard keyboard_custom
+        build_one "$dk" usb_dk usb_dk -- -DNRF54LM20A_USB_RATE_TEST=OFF
+        build_one "$dk" usb_dk usb_dk_8k -- -DNRF54LM20A_USB_RATE_TEST=ON
+        build_one "$dk" ble_dk ble_dk
+        build_one "$dk" rf_dk rf_ptx_dk -- -DNRF54LM20A_RF_ROLE=PTX
+        build_one "$dk" rf_dk rf_prx_dk -- -DNRF54LM20A_RF_ROLE=PRX
+        build_one "$dk" dongle_bridge_dk dongle_bridge_dk
+        ;;
+    all)
+        build_one "$dk" keyboard keyboard
+        build_one "$dk" dongle dongle
+        ;;
+    keyboard) build_one "$dk" keyboard keyboard ;;
+    dongle) build_one "$dk" dongle dongle ;;
+    custom-keyboard) build_one "$custom" keyboard keyboard_custom ;;
+    usb-dk) build_one "$dk" usb_dk usb_dk -- -DNRF54LM20A_USB_RATE_TEST=OFF ;;
+    usb-dk-8k) build_one "$dk" usb_dk usb_dk_8k -- -DNRF54LM20A_USB_RATE_TEST=ON ;;
+    ble-dk) build_one "$dk" ble_dk ble_dk ;;
+    rf-ptx-dk) build_one "$dk" rf_dk rf_ptx_dk -- -DNRF54LM20A_RF_ROLE=PTX ;;
+    rf-prx-dk) build_one "$dk" rf_dk rf_prx_dk -- -DNRF54LM20A_RF_ROLE=PRX ;;
+    dongle-bridge-dk) build_one "$dk" dongle_bridge_dk dongle_bridge_dk ;;
+    custom-usb-enum) build_one "$custom" custom_usb_enum keyboard_custom_usb_enum -- -DNRF54LM20A_USB_ENUM_HS=OFF ;;
+    custom-usb-hs) build_one "$custom" custom_usb_enum keyboard_custom_usb_hs -- -DNRF54LM20A_USB_ENUM_HS=ON ;;
+    custom-usb-debug) build_one "$custom" custom_usb_enum keyboard_custom_usb_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON ;;
+    custom-matrix-debug) build_one "$custom" custom_usb_enum keyboard_custom_matrix_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON ;;
+    custom-encoder-debug) build_one "$custom" custom_usb_enum keyboard_custom_encoder_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON -DNRF54LM20A_ENCODER_GPIO=ON ;;
+    custom-keymap-debug) build_one "$custom" custom_usb_enum keyboard_custom_keymap_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON -DNRF54LM20A_ENCODER_GPIO=ON -DNRF54LM20A_KEYMAP_HID=ON ;;
+    custom-api-debug) build_one "$custom" custom_usb_enum keyboard_custom_api_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON -DNRF54LM20A_ENCODER_GPIO=ON -DNRF54LM20A_KEYMAP_HID=ON -DNRF54LM20A_RAW_API=ON ;;
+    custom-storage-debug) build_one "$custom" custom_usb_enum keyboard_custom_storage_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON -DNRF54LM20A_ENCODER_GPIO=ON -DNRF54LM20A_KEYMAP_HID=ON -DNRF54LM20A_RAW_API=ON -DNRF54LM20A_KEYMAP_STORAGE=ON ;;
+    custom-keyboard-test-debug) build_one "$custom" custom_usb_enum keyboard_custom_keyboard_test_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON -DNRF54LM20A_ENCODER_GPIO=ON -DNRF54LM20A_KEYMAP_HID=ON -DNRF54LM20A_RAW_API=ON -DNRF54LM20A_KEYMAP_STORAGE=ON -DNRF54LM20A_ENCODER_REMAP=ON ;;
+    custom-usb-dfu-debug)
+        [[ "${NRF54LM20A_USB_DFU_TEST_ENABLE:-0}" == 1 ]] || { echo "Explicit DFU test enable required"; exit 2; }
+        key="${NRF54LM20A_DFU_SIGN_KEY:?Set absolute path to private P-256 lab signing key}"
+        [[ "$key" = /* && -f "$key" ]] || { echo "Invalid signing key path"; exit 2; }
+        dest="$out/keyboard_custom_usb_dfu_debug"
+        mkdir -p "$dest-private"
+        export NRF54LM20A_DFU_PUBLIC_HEADER="$dest-private/dfu_public.h"
+        python3 "$app/scripts/dfu_package.py" public "$key" "$NRF54LM20A_DFU_PUBLIC_HEADER"
+        version="${NRF54LM20A_DFU_TEST_VERSION:-$(cat "$app/VERSION.txt")}"
+        python3 "$app/scripts/dfu_package.py" version "$version" "$(cat "$app/VERSION.txt")"
+        # Scope the role to this west process (including both sysbuild children).
+        # App reads it before find_package(Zephyr), where overlays are selected.
+        NRF54LM20A_DFU_BUILD_ROLE=1 west build -p always --sysbuild -b "$custom" -d "$dest" "$app/apps/custom_usb_enum" -- \
+            -DBOARD_ROOT="$app" -DSB_CONFIG_PARTITION_MANAGER=n \
+            -DSB_CONFIG_BOOTLOADER_MCUBOOT=y -DSB_CONFIG_MCUBOOT_MODE_SWAP_USING_OFFSET=y \
+            -DSB_CONFIG_BOOT_SIGNATURE_TYPE_ECDSA_P256=y -DSB_CONFIG_BOOT_SIGNATURE_KEY_FILE=\""$key"\"
+        python3 "$app/scripts/dfu_package.py" build "$key" "$dest" "$version"
+        ;;
+esac
+echo "Build complete. Compile-test images only; DO NOT flash nRF54LM20A PCBA."

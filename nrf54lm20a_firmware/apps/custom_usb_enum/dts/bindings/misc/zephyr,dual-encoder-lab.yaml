@@ -1,0 +1,38 @@
+description: Board-reviewed dual rotary encoder diagnostic (not a product driver)
+compatible: "zephyr,dual-encoder-lab"
+include: base.yaml
+properties:
+  enable-gpios:
+    type: phandle-array
+    required: true
+    description: Shared enable, reviewed polarity and drive flags
+  enc1-a-gpios:
+    type: phandle-array
+    required: true
+  enc1-b-gpios:
+    type: phandle-array
+    required: true
+  enc2-a-gpios:
+    type: phandle-array
+    required: true
+  enc2-b-gpios:
+    type: phandle-array
+    required: true
+  enc1-detent-ab:
+    type: int
+    required: true
+  enc2-detent-ab:
+    type: int
+    required: true
+  enc1-edges:
+    type: int
+    required: true
+  enc2-edges:
+    type: int
+    required: true
+  enc1-reverse:
+    type: int
+    required: true
+  enc2-reverse:
+    type: int
+    required: true

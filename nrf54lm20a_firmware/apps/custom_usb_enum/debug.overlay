@@ -1,0 +1,9 @@
+/ {
+    hid_debug: hid_debug {
+        compatible = "zephyr,hid-device";
+        label = "nRF54LM20A USB Debug Console";
+        protocol-code = "none";
+        in-report-size = <64>;
+        in-polling-period-us = <4000>;
+    };
+};

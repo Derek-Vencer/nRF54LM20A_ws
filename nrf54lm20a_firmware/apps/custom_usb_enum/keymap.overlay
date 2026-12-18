@@ -1,0 +1,6 @@
+/* Report Protocol keeps the existing ID + 29-byte bitmap. Boot mode
+ * uses an 8-byte report without an ID on this same interface. */
+&hid_dev_0 {
+    protocol-code = "keyboard";
+    in-report-size = <30>;
+};

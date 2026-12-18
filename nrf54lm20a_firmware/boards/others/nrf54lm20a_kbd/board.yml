@@ -1,0 +1,6 @@
+board:
+  name: nrf54lm20a_kbd
+  full_name: nRF54LM20A keyboard (provisional compile-only BSP)
+  vendor: others
+  socs:
+    - name: nrf54lm20a

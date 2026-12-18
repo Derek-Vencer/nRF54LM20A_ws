@@ -1,0 +1,5 @@
+/* Dedicated bench app only. Other GPIO ports and peripheral assignments
+ * remain disabled by the provisional board. No UICR change here.
+ * Opt-in full R mode uses volatile NFC pad configuration in the app. */
+&gpio1 { status = "okay"; };
+&gpio2 { status = "okay"; };

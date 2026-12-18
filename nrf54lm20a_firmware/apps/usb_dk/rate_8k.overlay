@@ -1,0 +1,4 @@
+/* HS 125 us -> bInterval 1; FS clamps to 1 ms -> bInterval 1. */
+&hid_dev_0 {
+    in-polling-period-us = <125>;
+};

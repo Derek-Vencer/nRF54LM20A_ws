@@ -1,0 +1,8 @@
+/* Synthetic example only, NOT a physical board map. */
+#define EXAMPLE_PROFILE { { {4,KM_LAYER(1),KM_PROFILE_NEXT} }, \
+ { {5,KM_TRANSPARENT,KM_TRANSPARENT,KM_LAYER(2)} }, \
+ { {6,KM_TRANSPARENT,KM_TRANSPARENT,KM_TRANSPARENT} } }
+static const km_layers bench_defaults[KM_PROFILES] = {
+    EXAMPLE_PROFILE, EXAMPLE_PROFILE, EXAMPLE_PROFILE
+};
+#undef EXAMPLE_PROFILE

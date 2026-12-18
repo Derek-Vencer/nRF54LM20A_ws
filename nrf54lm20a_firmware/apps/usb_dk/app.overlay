@@ -1,0 +1,9 @@
+/ {
+    hid_dev_0: hid_dev_0 {
+        compatible = "zephyr,hid-device";
+        label = "nRF54LM20A NKRO DK Lab";
+        protocol-code = "none";
+        in-report-size = <29>;
+        in-polling-period-us = <1000>;
+    };
+};

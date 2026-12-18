@@ -1,0 +1,26 @@
+/* TEMPLATE ONLY; not valid until every placeholder is replaced from
+ * the actual reviewed board. Keep the completed copy outside the repo.
+ * Enable only the required GPIO ports AND their associated secure
+ * GPIOTE instances in the private overlay (including existing gpio1/2).
+ * Check the NCS v3.4.3 board DTS and all pin owners first.
+ */
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
+/ {
+    encoder_lab: encoder-lab {
+        compatible = "zephyr,dual-encoder-lab";
+        status = "okay";
+        enable-gpios = <&REVIEWED_EN_PORT REVIEWED_EN_PIN REVIEWED_EN_FLAGS>;
+        enc1-a-gpios = <&REVIEWED_A1_PORT REVIEWED_A1_PIN GPIO_ACTIVE_HIGH>;
+        enc1-b-gpios = <&REVIEWED_B1_PORT REVIEWED_B1_PIN GPIO_ACTIVE_HIGH>;
+        enc2-a-gpios = <&REVIEWED_A2_PORT REVIEWED_A2_PIN GPIO_ACTIVE_HIGH>;
+        enc2-b-gpios = <&REVIEWED_B2_PORT REVIEWED_B2_PIN GPIO_ACTIVE_HIGH>;
+        enc1-detent-ab = <REVIEWED_DETENT_1>;
+        enc2-detent-ab = <REVIEWED_DETENT_2>;
+        enc1-edges = <REVIEWED_EDGES_1>;
+        enc2-edges = <REVIEWED_EDGES_2>;
+        enc1-reverse = <REVIEWED_REVERSE_1>;
+        enc2-reverse = <REVIEWED_REVERSE_2>;
+    };
+};
+/* Add status = "okay" overrides for reviewed GPIO/GPIOTE nodes here. */

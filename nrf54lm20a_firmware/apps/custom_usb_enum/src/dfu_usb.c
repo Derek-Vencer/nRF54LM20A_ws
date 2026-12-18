@@ -1,0 +1,276 @@
+#include "dfu_usb.h"
+#include "keymap_hid_lab.h"
+#include "keymap_nv.h"
+#include "debug_hid.h"
+#include <errno.h>
+#include <string.h>
+#include <zephyr/kernel.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/flash.h>
+#include <zephyr/storage/flash_map.h>
+#include <zephyr/dfu/mcuboot.h>
+#include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/reboot.h>
+#include <zephyr/sys/util.h>
+#include <psa/crypto.h>
+#include NRF54LM20A_DFU_PUBLIC_KEY_HEADER
+
+BUILD_ASSERT(IS_ENABLED(CONFIG_BOOTLOADER_MCUBOOT));
+BUILD_ASSERT(IS_ENABLED(CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET));
+BUILD_ASSERT(DT_SAME_NODE(DT_CHOSEN(zephyr_code_partition),DT_NODELABEL(slot0_partition)));
+BUILD_ASSERT(PARTITION_OFFSET(boot_partition)==0 && PARTITION_SIZE(boot_partition)==62u*1024u);
+BUILD_ASSERT(PARTITION_OFFSET(slot0_partition)==0x10000u);
+BUILD_ASSERT(PARTITION_OFFSET(slot1_partition)==0x102000u);
+BUILD_ASSERT(PARTITION_SIZE(slot0_partition)==968u*1024u);
+BUILD_ASSERT(PARTITION_SIZE(slot1_partition)==968u*1024u);
+BUILD_ASSERT(PARTITION_OFFSET(slot1_partition)+PARTITION_SIZE(slot1_partition)==PARTITION_OFFSET(storage_partition));
+BUILD_ASSERT(sizeof(kdf_public_key)==65);
+static struct nrf54lm20a_dfu_policy policy;
+static const struct flash_area *primary,*secondary;
+static uint8_t manifest[KDF_MANIFEST];
+static unsigned int manifest_used;
+static size_t start_offset,capacity;
+static bool ready,confirmed,trial_verified,reboot_pending,session_link;
+static uint32_t session_epoch;
+static int64_t deadline,reboot_at;
+static int init_error;
+static psa_key_id_t verify_key;
+static uint8_t hash_buf[512];
+static bool live(void){return session_link&&dfu_lab_link_ok(session_epoch);}
+static struct nrf54lm20a_dfu_gate gate(void)
+{
+    return (struct nrf54lm20a_dfu_gate){
+        .authorized=ready,.power_ok=live(),.io_quiet=km_lab_dfu_idle()&&dfu_lab_keyboard_idle(),
+        .storage_ok=km_nv_dfu_ready(),.current_confirmed=confirmed&&boot_is_img_confirmed(),
+        .revert_supported=ready
+    };
+}
+bool dfu_usb_locked(void)
+{
+    return !confirmed||reboot_pending||(policy.initialized&&nrf54lm20a_dfu_busy(&policy));
+}
+static int crypto_start(void)
+{
+    psa_status_t s=psa_crypto_init();
+    if(s!=PSA_SUCCESS)return -EIO;
+    psa_key_attributes_t a=PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_usage_flags(&a,PSA_KEY_USAGE_VERIFY_HASH);
+    psa_set_key_lifetime(&a,PSA_KEY_LIFETIME_VOLATILE);
+    psa_set_key_algorithm(&a,PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    psa_set_key_type(&a,PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_bits(&a,256);
+    s=psa_import_key(&a,kdf_public_key,sizeof(kdf_public_key),&verify_key);
+    psa_reset_key_attributes(&a);return s==PSA_SUCCESS?0:-EIO;
+}
+static int authenticate(struct nrf54lm20a_dfu_image *i)
+{
+    int rc=kdf_manifest_parse(manifest,sizeof(manifest),i);if(rc)return rc;
+    uint8_t digest[32];size_t n=0;
+    if(psa_hash_compute(PSA_ALG_SHA_256,manifest,KDF_HEADER,digest,sizeof(digest),&n)!=PSA_SUCCESS||n!=32)return -EIO;
+    return psa_verify_hash(verify_key,PSA_ALG_ECDSA(PSA_ALG_SHA_256),
+        digest,n,manifest+KDF_HEADER,KDF_SIGNATURE)==PSA_SUCCESS?0:-EACCES;
+}
+static int image_version(uint8_t area,uint32_t *version)
+{
+    struct mcuboot_img_header h;
+    int rc=boot_read_bank_header(area,&h,sizeof(h));if(rc)return rc;
+    if(h.mcuboot_version!=1||h.h.v1.sem_ver.revision>255||h.h.v1.sem_ver.build_num>255)return -EINVAL;
+    *version=((uint32_t)h.h.v1.sem_ver.major<<24)|((uint32_t)h.h.v1.sem_ver.minor<<16)|
+        ((uint32_t)h.h.v1.sem_ver.revision<<8)|h.h.v1.sem_ver.build_num;return 0;
+}
+static int hash_area(const struct flash_area *fa,size_t off,const struct nrf54lm20a_dfu_image *i,bool check_link)
+{
+    if(off>fa->fa_size||i->size>fa->fa_size-off)return -ERANGE;
+    psa_hash_operation_t op=PSA_HASH_OPERATION_INIT;
+    psa_status_t s=psa_hash_setup(&op,PSA_ALG_SHA_256);
+    uint32_t pos=0;int rc=0;
+    if(s!=PSA_SUCCESS)return -EIO;
+    while(pos<i->size){
+        if(check_link&&!live()){rc=-ENOTCONN;break;}
+        size_t n=MIN(sizeof(hash_buf),i->size-pos);
+        rc=flash_area_read(fa,off+pos,hash_buf,n);if(rc)break;
+        if(psa_hash_update(&op,hash_buf,n)!=PSA_SUCCESS){rc=-EIO;break;}
+        pos+=(uint32_t)n;
+    }
+    uint8_t digest[32];size_t n=0;
+    if(!rc&&(psa_hash_finish(&op,digest,sizeof(digest),&n)!=PSA_SUCCESS||n!=32))rc=-EIO;
+    (void)psa_hash_abort(&op);
+    if(!rc&&memcmp(digest,i->sha256,32))rc=-EBADMSG;
+    return rc;
+}
+void dfu_usb_init(void)
+{
+    confirmed=boot_is_img_confirmed();
+    int rc=flash_area_open(PARTITION_ID(slot0_partition),&primary);
+    if(!rc)rc=flash_area_open(PARTITION_ID(slot1_partition),&secondary);
+    uint32_t release=0;
+    if(!rc)rc=image_version(PARTITION_ID(slot0_partition),&release);
+    if(!rc&&release!=NRF54LM20A_DFU_RELEASE)rc=-EINVAL;
+    struct flash_pages_info pg0,pg1;
+    if(!rc)rc=flash_get_page_info_by_offs(flash_area_get_device(primary),primary->fa_off,&pg0);
+    if(!rc)rc=flash_get_page_info_by_offs(flash_area_get_device(secondary),secondary->fa_off,&pg1);
+    if(!rc&&(primary->fa_off!=PARTITION_OFFSET(slot0_partition)||
+        secondary->fa_off!=PARTITION_OFFSET(slot1_partition)||primary->fa_size!=PARTITION_SIZE(slot0_partition)||
+        secondary->fa_size!=PARTITION_SIZE(slot1_partition)||flash_area_get_device(primary)!=flash_area_get_device(secondary)||
+        flash_area_align(secondary)!=KDF_CHUNK||pg0.start_offset!=primary->fa_off||pg1.start_offset!=secondary->fa_off||
+        pg0.size!=pg1.size||!pg1.size||secondary->fa_size%pg1.size))rc=-EINVAL;
+    if(!rc){
+        start_offset=pg1.size;
+        ssize_t trailer=boot_get_area_trailer_status_offset(PARTITION_ID(slot1_partition));
+        if(trailer<=0||(size_t)trailer<=start_offset+KDF_CHUNK||(size_t)trailer>secondary->fa_size)rc=-ERANGE;
+        else capacity=MIN(KDF_CAPACITY,((size_t)trailer-start_offset)&~(size_t)(KDF_CHUNK-1u));
+    }
+    if(!rc)rc=crypto_start();
+    if(!rc)rc=nrf54lm20a_dfu_init(&policy,(struct nrf54lm20a_dfu_config){
+        KDF_TARGET,release,KDF_MIN_RELEASE,(uint32_t)capacity});
+    if(!rc&&!confirmed){
+        struct nrf54lm20a_dfu_image expected;
+        rc=km_nv_dfu_read(manifest,sizeof(manifest));
+        if(!rc)rc=authenticate(&expected);
+        if(!rc&&(expected.release!=release||expected.size>capacity||mcuboot_swap_type()!=BOOT_SWAP_TYPE_REVERT))rc=-EINVAL;
+        if(!rc)rc=hash_area(primary,0,&expected,false);
+        trial_verified=!rc;
+    }
+    init_error=rc;ready=!rc;
+    nrf54lm20a_usb_debug_printf("[DFU] INIT rc=%d confirmed=%d trial=%d capacity=%u",rc,(int)confirmed,(int)trial_verified,(unsigned int)capacity);
+}
+static void abort_before_mark(void)
+{
+    if(policy.initialized&&nrf54lm20a_dfu_busy(&policy)){
+        nrf54lm20a_dfu_cancel(&policy);
+        if(policy.state==NRF54LM20A_DFU_ABORT_REQUIRED)
+            (void)nrf54lm20a_dfu_cleanup(&policy,true,mcuboot_swap_type()==BOOT_SWAP_TYPE_NONE,true);
+    }
+    manifest_used=0;
+}
+void dfu_usb_service(bool link,bool tx_idle,uint32_t epoch)
+{
+    bool changed=session_epoch!=epoch;
+    session_epoch=epoch;session_link=link;
+    if((changed||!link||k_uptime_get()>=deadline)&&
+       (manifest_used||(policy.initialized&&policy.state>=NRF54LM20A_DFU_RECEIVING&&policy.state<=NRF54LM20A_DFU_VERIFIED)))
+        abort_before_mark();
+    if(reboot_pending&&link&&tx_idle&&km_lab_dfu_idle()&&k_uptime_get()>=reboot_at){
+        int swap=mcuboot_swap_type();
+        reboot_pending=false;
+        if((!confirmed&&swap==BOOT_SWAP_TYPE_REVERT)||
+           (confirmed&&swap==BOOT_SWAP_TYPE_TEST&&km_nv_dfu_ready()))sys_reboot(SYS_REBOOT_COLD);
+        else nrf54lm20a_usb_debug_printf("[DFU] Reboot interlock; inspect boot status");
+    }
+    /* Never erase, clear pending boot metadata, or silently confirm after marking. */
+}
+static void reply(uint8_t cmd,int rc,uint8_t out[32])
+{
+    memset(out,0,32);out[0]='D';out[1]='F';out[2]=1;out[3]=cmd;
+    sys_put_le32((uint32_t)rc,out+4);
+    out[8]=(uint8_t)policy.state;
+    out[9]=(ready?1u:0u)|(confirmed?2u:0u)|(trial_verified?4u:0u)|
+        (km_nv_dfu_ready()?8u:0u)|((km_lab_dfu_idle()&&dfu_lab_keyboard_idle())?16u:0u)|(reboot_pending?32u:0u)|KDF_FLAG_DOWNGRADE;
+    out[10]=(uint8_t)manifest_used;
+    out[11]=(uint8_t)mcuboot_swap_type();
+    sys_put_le32(policy.written,out+12);sys_put_le32(policy.image.size,out+16);
+    sys_put_le32(NRF54LM20A_DFU_RELEASE,out+20);sys_put_le32((uint32_t)capacity,out+24);
+    sys_put_le32(KDF_TARGET,out+28);
+}
+static int begin(void)
+{
+    if(manifest_used!=KDF_MANIFEST||mcuboot_swap_type()!=BOOT_SWAP_TYPE_NONE||
+       boot_fetch_active_slot()!=PARTITION_ID(slot0_partition))return -EPERM;
+    if(boot_get_image_start_offset(PARTITION_ID(slot1_partition))!=start_offset)return -EINVAL;
+    struct nrf54lm20a_dfu_image i;
+    int rc=authenticate(&i);if(rc)return rc;
+    /* KDF1 authenticates release and counter=release. The fixed compatibility
+     * floor allows intentional signed downgrade, never below the DFU baseline. */
+    rc=nrf54lm20a_dfu_begin_version_change(&policy,&i,gate(),true);if(rc)return rc;
+    nrf54lm20a_usb_debug_printf("[DFU] %s from=%08x to=%08x",
+        i.release<policy.cfg.active_release?"DOWNGRADE":"UPGRADE",
+        (unsigned int)policy.cfg.active_release,(unsigned int)i.release);
+    /* Only the known inactive image slot, never primary/storage/UICR. */
+    rc=flash_area_erase(secondary,0,secondary->fa_size);
+    if(rc||!live()||!km_lab_dfu_idle()||mcuboot_swap_type()!=BOOT_SWAP_TYPE_NONE){abort_before_mark();return rc?rc:-EIO;}
+    manifest_used=0;
+    return 0;
+}
+static int data(const uint8_t *q,size_t len)
+{
+    if(len<7)return -EINVAL;
+    uint32_t off=kdf_le32(q+2);unsigned int n=q[6];
+    if(len<7u+n)return -EINVAL;
+    int rc=kdf_chunk_check(policy.image.size,policy.written,off,n);if(rc)return rc;
+    uint32_t token;
+    rc=nrf54lm20a_dfu_prepare(&policy,gate(),off,n,&token);if(rc)return rc;
+    uint8_t b[KDF_CHUNK],v[KDF_CHUNK];
+    memset(b,flash_area_erased_val(secondary),sizeof(b));memcpy(b,q+7,n);
+    rc=flash_area_write(secondary,start_offset+off,b,sizeof(b));
+    if(!rc)rc=flash_area_read(secondary,start_offset+off,v,sizeof(v));
+    if(!rc&&memcmp(b,v,sizeof(b)))rc=-EIO;
+    return nrf54lm20a_dfu_written(&policy,gate(),token,rc);
+}
+static int finish(void)
+{
+    int rc=nrf54lm20a_dfu_finish(&policy,gate());if(rc)return rc;
+    struct nrf54lm20a_dfu_image i;
+    rc=authenticate(&i);
+    if(!rc)rc=hash_area(secondary,start_offset,&i,true);
+    uint32_t version=0;
+    if(!rc)rc=image_version(PARTITION_ID(slot1_partition),&version);
+    if(!rc&&version!=i.release)rc=-EINVAL;
+    if(rc){nrf54lm20a_dfu_cancel(&policy);return rc;}
+    return nrf54lm20a_dfu_verified(&policy,gate(),&i,true);
+}
+static int test(void)
+{
+    if(policy.state!=NRF54LM20A_DFU_VERIFIED||mcuboot_swap_type()!=BOOT_SWAP_TYPE_NONE)return -EPERM;
+    struct nrf54lm20a_dfu_gate g=gate();
+    if(!g.power_ok||!g.io_quiet||!g.storage_ok||!g.current_confirmed)return -EBUSY;
+    int rc=km_nv_dfu_write(manifest,sizeof(manifest));if(rc)return rc;
+    rc=nrf54lm20a_dfu_request_test(&policy,gate());if(rc)return rc;
+    rc=boot_request_upgrade(BOOT_UPGRADE_TEST);
+    if(!rc&&mcuboot_swap_type()!=BOOT_SWAP_TYPE_TEST)rc=-EIO;
+    return nrf54lm20a_dfu_test_marked(&policy,gate(),rc);
+}
+int dfu_usb_api(const uint8_t *q,size_t len,uint8_t out[32])
+{
+    if(!q||!out||len<2||len>32||q[0]!=0xfa||q[1]<KDF_INFO||q[1]>KDF_REBOOT)return -EINVAL;
+    uint8_t cmd=q[1];int rc=-EPERM;
+    if(cmd==KDF_INFO){reply(cmd,init_error,out);return 1;}
+    if(!live()||reboot_pending){reply(cmd,-EBUSY,out);return 1;}
+    if(cmd==KDF_REBOOT){
+        int swap=mcuboot_swap_type();
+        /* A failed/unconfirmed trial may always request a reset to revert.
+         * A marked update may reboot only when MCUboot reports TEST. */
+        if(km_lab_dfu_idle()&&dfu_lab_keyboard_idle()){
+            if(!confirmed&&swap==BOOT_SWAP_TYPE_REVERT)rc=0;
+            else if(confirmed&&swap==BOOT_SWAP_TYPE_TEST&&km_nv_dfu_ready()){
+                if(policy.state==NRF54LM20A_DFU_REBOOT_READY)rc=nrf54lm20a_dfu_reboot_check(&policy,gate());
+                else if(policy.state==NRF54LM20A_DFU_RECOVERY_REQUIRED)rc=0;
+            }
+            if(!rc){reboot_pending=true;reboot_at=k_uptime_get()+500;}
+        }
+    }else if(!ready)rc=init_error?init_error:-ENODEV;
+    else if(cmd==KDF_CONFIRM){
+        if(!confirmed&&trial_verified&&mcuboot_swap_type()==BOOT_SWAP_TYPE_REVERT&&
+           km_nv_dfu_ready()&&km_lab_dfu_idle()&&dfu_lab_keyboard_idle()){
+            rc=boot_write_img_confirmed();
+            if(!rc&&!boot_is_img_confirmed())rc=-EIO;
+            if(!rc){confirmed=true;trial_verified=false;}
+        }
+    }else if(!confirmed)rc=-EPERM;
+    else if(cmd==KDF_ABORT){
+        if(policy.state<NRF54LM20A_DFU_MARKING||policy.state==NRF54LM20A_DFU_ABORT_REQUIRED){
+            abort_before_mark();rc=policy.state==NRF54LM20A_DFU_IDLE?0:-EBUSY;
+        }
+    }else if(cmd==KDF_MANIFEST_PART){
+        if(policy.state==NRF54LM20A_DFU_IDLE&&mcuboot_swap_type()==BOOT_SWAP_TYPE_NONE&&len>=4&&
+           q[2]==manifest_used&&q[3]&&q[3]<=28&&len>=4u+q[3]&&q[3]<=KDF_MANIFEST-manifest_used){
+            memcpy(manifest+manifest_used,q+4,q[3]);manifest_used+=q[3];rc=0;
+        }
+    }else if(cmd==KDF_BEGIN)rc=begin();
+    else if(cmd==KDF_DATA)rc=data(q,len);
+    else if(cmd==KDF_FINISH)rc=finish();
+    else if(cmd==KDF_TEST)rc=test();
+    deadline=k_uptime_get()+(policy.state==NRF54LM20A_DFU_VERIFIED?300000:30000);
+    if(cmd!=KDF_DATA&&cmd!=KDF_MANIFEST_PART)
+        nrf54lm20a_usb_debug_printf("[DFU] cmd=%02x rc=%d state=%u written=%u",cmd,rc,(unsigned int)policy.state,(unsigned int)policy.written);
+    reply(cmd,rc,out);return 1;
+}

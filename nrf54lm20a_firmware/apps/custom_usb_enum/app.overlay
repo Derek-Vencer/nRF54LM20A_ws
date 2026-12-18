@@ -1,0 +1,19 @@
+/* Separate lab app only: use the SoC's dedicated USB pins and regulator.
+ * Do not change the base nRF54LM20A board or enable any GPIO. */
+&vregusb {
+    status = "okay";
+};
+
+zephyr_udc0: &usbhs {
+    status = "okay";
+};
+
+/ {
+    hid_dev_0: hid_dev_0 {
+        compatible = "zephyr,hid-device";
+        label = "nRF54LM20A Custom USB Enumeration";
+        protocol-code = "none";
+        in-report-size = <29>;
+        in-polling-period-us = <1000>;
+    };
+};

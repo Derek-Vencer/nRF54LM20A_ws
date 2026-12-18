@@ -1,0 +1,37 @@
+/* Version-controlled RGB bench overlay for the reviewed keyboard hardware.
+ * No wrist bus enable; no automatic LED illumination. */
+#include <zephyr/dt-bindings/pinctrl/nrf-pinctrl.h>
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
+&pinctrl {
+    rgb_i2c21_default: rgb_i2c21_default {
+        group1 {
+            psels = <NRF_PSEL(TWIM_SDA, 1, 12)>, <NRF_PSEL(TWIM_SCL, 1, 13)>;
+        };
+    };
+    rgb_i2c21_sleep: rgb_i2c21_sleep {
+        group1 {
+            psels = <NRF_PSEL(TWIM_SDA, 1, 12)>, <NRF_PSEL(TWIM_SCL, 1, 13)>;
+            low-power-enable;
+        };
+    };
+};
+
+&i2c21 {
+    status = "okay";
+    clock-frequency = <100000>;
+    pinctrl-0 = <&rgb_i2c21_default>;
+    pinctrl-1 = <&rgb_i2c21_sleep>;
+    pinctrl-names = "default", "sleep";
+};
+
+/ {
+    rgb_lab: rgb-lab {
+        compatible = "zephyr,rgb-chroma-lab";
+        status = "okay";
+        bus = <&i2c21>;
+        enable-gpios = <&gpio1 14 GPIO_ACTIVE_HIGH>;
+        /* U10, U11, two U16 candidates; 7-bit I2C addresses. */
+        addresses = <0x60 0x63 0x65 0x6f>;
+    };
+};

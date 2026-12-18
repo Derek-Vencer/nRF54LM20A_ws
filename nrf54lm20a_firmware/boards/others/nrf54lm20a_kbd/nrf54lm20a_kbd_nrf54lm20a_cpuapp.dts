@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * Provisional board, compile only. No peripheral pin assignments or flash runner.
+ * SoC and memory layout reference: Nordic ncs-v3.4.3 nRF54LM20 DK.
+ */
+/dts-v1/;
+#include <nordic/nrf54lm20a_cpuapp.dtsi>
+#include <zephyr/dt-bindings/regulator/nrf5x.h>
+
+/ {
+	model = "nRF54LM20A keyboard provisional";
+	compatible = "others,nrf54lm20a-kbd";
+	chosen {
+		zephyr,sram = &cpuapp_sram;
+		zephyr,flash-controller = &rram_controller;
+		zephyr,flash = &cpuapp_rram;
+		zephyr,code-partition = &slot0_partition;
+	};
+};
+
+&cpuapp_sram {
+	status = "okay";
+};
+
+&hfpll {
+	clock-frequency = <DT_FREQ_M(128)>;
+};
+
+/* Module schematic shows external load capacitors on both crystals.
+ * Oscillator startup timing and actual load still require measurement.
+ */
+&lfxo {
+	load-capacitors = "external";
+};
+
+&hfxo {
+	load-capacitors = "external";
+};
+
+/* DC/DC hardware is drawn in the module schematic; validate the fitted
+ * inductor, supply voltage and silicon revision before any programming.
+ */
+&vregmain {
+	status = "okay";
+	regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
+};
+
+&grtc {
+	owned-channels = <0 1 2 3 4 5 6 7 8 9 10 11>;
+	child-owned-channels = <3 4 7 8 9 10 11>;
+	status = "okay";
+};
+
+&clock {
+	status = "okay";
+};
+
+/* Do not inherit DK-specific UART, buttons, LEDs, SPI or USB settings. */
+&uart20 { status = "disabled"; };
+&uart30 { status = "disabled"; };
+&spi00 { status = "disabled"; };
+&spi22 { status = "disabled"; };
+&nfct { status = "disabled"; };
+&radio { status = "disabled"; };
+&usbhs { status = "disabled"; };
+&usbhs_bc12 { status = "disabled"; };
+&gpio0 { status = "disabled"; };
+&gpio1 { status = "disabled"; };
+&gpio2 { status = "disabled"; };
+&gpio3 { status = "disabled"; };
+
+#include <vendor/nordic/nrf54lm20a_cpuapp_partition.dtsi>
