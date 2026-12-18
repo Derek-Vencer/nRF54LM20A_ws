@@ -47,13 +47,11 @@ static inline int rgb_rail_off(void)
     return rc;
 }
 static inline bool rgb_probe_slot(unsigned int i){return i!=2u;}
-static inline uint8_t rgb_bench_pwm(uint8_t v){return (uint8_t)(v/10u);}
 #else
 static inline bool rgb_rail_allowed(void){return true;}
 static inline int rgb_rail_init(void){return 0;}
 static inline int rgb_rail_on(void){return 0;}
 static inline int rgb_rail_off(void){return 0;}
 static inline bool rgb_probe_slot(unsigned int i){(void)i;return true;}
-static inline uint8_t rgb_bench_pwm(uint8_t v){return v;}
 #endif
 #endif

@@ -81,7 +81,7 @@ void rgb_lab_init(void)
     (void)chroma_reset_plan(&reset);
     nrf54lm20a_usb_debug_printf("[RGB] READY; output off; GCC cap=%u",CHROMA_GCC_LAB);
 #ifdef NRF54LM20A_WIRELESS_FULL
-    nrf54lm20a_usb_debug_printf("[RGB_RAIL] USB-only bench; PWM scale=10%%; LCD disabled");
+    nrf54lm20a_usb_debug_printf("[RGB_RAIL] USB-only; normal PWM; original load limit; LCD disabled");
 #endif
 }
 void rgb_lab_factory_reset(void)
@@ -109,7 +109,7 @@ static unsigned int frame_count(void)
 {
     return multi_mode?multi_count:chroma_static_count((uint8_t)(1u<<work_chip));
 }
-static uint8_t effective(uint8_t v){return rgb_bench_pwm(static_mode?chroma_scale(v,brightness):v);}
+static uint8_t effective(uint8_t v){return static_mode?chroma_scale(v,brightness):v;}
 static int frame_next_plan(void)
 {
     pos=0;
@@ -322,7 +322,7 @@ int rgb_lab_api(const uint8_t *q,size_t len,uint8_t out[32],bool idle,bool locke
         else if(!configured)rc=-ENODEV;else {if(!locked&&!dfu_paused)rgb_fx_user_off();rgb_lab_off();rc=last_rc;}
     }else if(!ready)rc=-ENODEV;
     else if(!link_up||!idle||locked||dfu_paused||busy_state()||!rgb_fx_quiet())rc=-EBUSY;
-    else if(cmd==RGB_PIXEL&&(len<8||q[2]>2||chroma_pixel_plan(&plan,q[2]==2?6:12,q[3],q[4],rgb_bench_pwm(q[5]),rgb_bench_pwm(q[6]),rgb_bench_pwm(q[7]))))rc=-EINVAL;
+    else if(cmd==RGB_PIXEL&&(len<8||q[2]>2||chroma_pixel_plan(&plan,q[2]==2?6:12,q[3],q[4],q[5],q[6],q[7])))rc=-EINVAL;
     else if(cmd==RGB_STATIC&&(len<7||!chroma_static_count(q[2])||
             chroma_static_plan(&plan,0,q[3],q[4],q[5],q[6])))rc=-EINVAL;
     else if(cmd==RGB_STATIC&&chroma_static_load(q[2],q[3],q[4],q[5],q[6])>CHROMA_LED_LOAD_LIMIT){

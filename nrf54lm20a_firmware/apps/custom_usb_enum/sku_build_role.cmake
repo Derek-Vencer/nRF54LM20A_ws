@@ -21,7 +21,7 @@ if(NRF54LM20A_BUILD_SKU STREQUAL "JP_WIRELESS")
        NOT "$ENV{NRF54LM20A_WIRELESS_POWER_TEST_ENABLE}" STREQUAL "1")
       message(FATAL_ERROR "Wireless RGB requires explicit full signed USB power bench")
     endif()
-    message(STATUS "[RGB_CONFIG] Wireless USB only, LCD disabled, PWM scale 10%")
+    message(STATUS "[RGB_CONFIG] Wireless USB only, LCD disabled, normal PWM with original load limit")
   endif()
   if(NRF54LM20A_WIRELESS_FULL)
     if(NOT NRF54LM20A_WIRELESS_INPUT_LAB OR NOT NRF54LM20A_KEYMAP_STORAGE OR

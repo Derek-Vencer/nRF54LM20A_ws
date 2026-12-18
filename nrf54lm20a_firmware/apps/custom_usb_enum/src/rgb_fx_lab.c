@@ -463,15 +463,6 @@ static void worker(void *a,void *b,void *c)
                  * Keypress speed is captured per event; it never changes cfg. */
                 if(key_on)fx_keypress_mix(&desired,&snapshot,&key_bank,now);
             }
-#ifdef NRF54LM20A_WIRELESS_FULL
-            /* Scale FINAL mixed frame, covering keypress, factory notice,
-             * saved profiles and custom colors alike. */
-            for(unsigned int i=0;i<FX_CHIPS;++i)
-                for(unsigned int row=0;row<FX_ROWS;++row)
-                    for(unsigned int col=0;col<fx_row_bytes(i);++col)
-                        desired.row[i][row][col]=rgb_bench_pwm(desired.row[i][row][col]);
-            effective/=10u;
-#endif
             bool limited=fx_limit_frame(&desired);
             rc=flush(first);if(rc)break;
             int64_t duration=k_uptime_get()-begin;
