@@ -1,5 +1,5 @@
-/* Wireless PCBA read-only diagnostic. GPIO inputs only; no rail, hub reset,
- * charging register, matrix, LCD, encoder, ADC, or radio activation. */
+/* Wireless PCBA input diagnostics. The separately gated power lab consumes
+ * validated samples; this module itself does not control rails or charging. */
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
@@ -8,6 +8,9 @@
 #include "gpio_input_filter.h"
 #include "wireless_input.h"
 #include "debug_hid.h"
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+#include "wireless_power.h"
+#endif
 
 #define BSP DT_NODELABEL(wireless_bsp)
 #define PIN(prop) GPIO_DT_SPEC_GET(BSP, prop)
@@ -57,7 +60,7 @@ void wireless_input_init(void)
         printk("[WIRELESS_GPIO] FILTER_SELFTEST FAIL line=%d; GPIO blocked\n", rc);
         return;
     }
-    printk("[WIRELESS_GPIO] FILTER_SELFTEST PASS; input-only; poll=10ms stable=3 samples\n");
+    printk("[WIRELESS_GPIO] FILTER_SELFTEST PASS; poll=10ms stable=3 samples\n");
     for (unsigned int i = 0; i < ARRAY_SIZE(pins); ++i) {
         if (!gpio_is_ready_dt(&pins[i])) {
             printk("[WIRELESS_GPIO] CONFIG %s controller not ready\n", names[i]);
@@ -73,6 +76,9 @@ void wireless_input_init(void)
         if (!rc) configured |= B(i);
     }
     dirty = true;
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+    wireless_power_init();
+#endif
 }
 static void report(bool usb_configured)
 {
@@ -109,6 +115,9 @@ void wireless_input_service(int64_t now, bool usb_configured)
         raw = new_raw; valid = new_valid;
         if (gpio_input_filter_step(&filtered, raw, valid)) dirty = true;
     }
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+    wireless_power_service(now, wl_mode(filtered.stable, filtered.valid, raw, valid));
+#endif
     if (usb_configured != usb_seen) {
         usb_seen = usb_configured;
         dirty = true;

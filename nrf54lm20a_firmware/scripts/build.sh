@@ -89,6 +89,11 @@ case "$role" in
     wireless-bsp)
         [[ "$sku" == JP_WIRELESS ]] || { echo "Use JP_WIRELESS"; exit 2; }
         export NRF54LM20A_RGB_TEST_ENABLE=0 NRF54LM20A_MATRIX_TEST_ENABLE=0 NRF54LM20A_MATRIX_FULL_R=0
+        case "${NRF54LM20A_WIRELESS_POWER_TEST_ENABLE:-0}" in
+            0) ;;
+            1) [[ "${NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE:-0}" == 1 ]] || { echo "Power lab requires signed input lab"; exit 2; } ;;
+            *) echo "NRF54LM20A_WIRELESS_POWER_TEST_ENABLE must be 0 or 1"; exit 2 ;;
+        esac
         case "${NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE:-0}" in
             0)
                 export NRF54LM20A_USB_TEST_ENABLE=0
@@ -139,7 +144,11 @@ case "$role" in
         ;;
 esac
 if [[ "$sku" == JP_WIRELESS && "${NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE:-0}" == 1 ]]; then
-    echo "Build complete. Input-only bench image: verify PCBA, supply and USB descriptor before programming; battery isolated."
+    if [[ "${NRF54LM20A_WIRELESS_POWER_TEST_ENABLE:-0}" == 1 ]]; then
+        echo "Build complete. Battery-path bench image: charge disabled; verify rails before USB removal."
+    else
+        echo "Build complete. Input-only bench image: verify PCBA, supply and USB descriptor before programming; battery isolated."
+    fi
 else
     echo "Build complete. Compile-test images only; DO NOT flash nRF54LM20A PCBA."
 fi
