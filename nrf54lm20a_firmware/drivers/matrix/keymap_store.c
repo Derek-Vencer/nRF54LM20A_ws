@@ -22,6 +22,26 @@ static uint32_t get32(const uint8_t *p)
     for(unsigned int i=0;i<4;++i)v|=(uint32_t)p[i]<<(8u*i);
     return v;
 }
+/* Independent record: KMP1/2/3 layout remains downgrade-compatible. */
+static bool layer_prefs_valid(const uint8_t *p)
+{
+    for(unsigned int i=0;i<KM_PROFILES;++i)
+        if(p[i]>=KM_LAYERS&&p[i]!=KM_LAYER_AUTO)return false;
+    return true;
+}
+int km_layer_record_encode(const struct km_state *k,uint8_t out[KM_LAYER_RECORD_SIZE])
+{
+    if(!k||!out||!k->macro_epoch||!layer_prefs_valid(k->preferred_layer))return -EINVAL;
+    out[0]=1;put32(out+1,k->macro_epoch);
+    memcpy(out+5,k->preferred_layer,KM_PROFILES);return 0;
+}
+int km_layer_record_decode(struct km_state *k,const uint8_t *data,size_t len)
+{
+    if(!k||!data||len!=KM_LAYER_RECORD_SIZE||data[0]!=1||!k->macro_epoch||
+       k->profile>=KM_PROFILES||!layer_prefs_valid(data+5))return -EINVAL;
+    if(get32(data+1)!=k->macro_epoch)return -ESTALE;
+    memcpy(k->preferred_layer,data+5,KM_PROFILES);km_reset(k);return 0;
+}
 static const uint8_t header[]={ 'K','M','P','1',1,KM_PROFILES,KM_LAYERS,
                               NRF54LM20A_MATRIX_S,NRF54LM20A_MATRIX_R };
 int km_store_encode(const struct km_state *k,uint8_t *out,size_t len)
@@ -77,7 +97,7 @@ int km_store_decode(struct km_state *k,const uint8_t *data,size_t len)
     km_socd_init(&k->socd);
     if(v2)memcpy(k->socd.groups,data+n,KM_SOCD_TABLE_SIZE);
     k->macro_epoch=v3?get32(data+10):0;
-    k->profile=data[9];km_reset(k);
+    k->profile=data[9];memset(k->preferred_layer,KM_LAYER_AUTO,sizeof(k->preferred_layer));km_reset(k);
     return 0;
 }
 int km_store_init(struct km_store *s,struct km_state *k,int mount_rc,

@@ -20,8 +20,7 @@ int raw_api_dispatch(struct km_state *k,const char *version,
     case RAW_API_PROFILE_SET:
         if(len<3||q[2]<1||q[2]>KM_PROFILES)return -ERANGE;
         /* Never remap a held action; physical release still uses its latch. */
-        k->profile=(uint8_t)(q[2]-1u);
-        return 0;
+        return km_select_profile(k,q[2]-1u);
     case RAW_API_PROFILE_GET:
         out[0]=(uint8_t)(k->profile+1u);
         out[1]=k->layers;
@@ -77,3 +76,4 @@ int raw_api_dispatch(struct km_state *k,const char *version,
         return -ENOTSUP;
     }
 }
+

@@ -82,6 +82,14 @@ int main(void)
     CHECK(!km_init(&restored,defaults));
     CHECK(!km_store_decode(&restored,record,sizeof(record)));
     CHECK(!memcmp(k.map,restored.map,sizeof(k.map))&&restored.profile==2&&restored.layers==1&&restored.forced_layer==KM_LAYER_AUTO);
+    /* Physical selector uses the target profile's saved override. */
+    CHECK(!km_select_profile(&k,0)&&!km_set_active_layer(&k,1));
+    CHECK(!km_select_profile(&k,1)&&!km_set_active_layer(&k,2));
+    CHECK(!km_select_profile(&k,0));
+    f.s[0]=4;CHECK(!km_update(&k,&f,&o,0)&&k.profile==1&&k.layers==7);
+    f.s[0]=0;CHECK(!km_update(&k,&f,&o,0));
+    f.s[0]=2;CHECK(!km_update(&k,&f,&o,0)&&k.profile==0&&k.layers==3);
+    f.s[0]=0;CHECK(!km_update(&k,&f,&o,0));
     puts("[PROFILE_CONTROLS_SELFTEST] PASS: 54 API mappings, all direct selections, cycle, Fn/Fn_1, held actions, Auto, storage");
     return 0;
 }

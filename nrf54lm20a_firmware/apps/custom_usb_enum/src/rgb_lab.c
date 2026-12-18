@@ -23,7 +23,7 @@ static const uint8_t addresses[]={DT_PROP_BY_IDX(NODE,addresses,0),DT_PROP_BY_ID
 enum {IDLE,PROBING,RESETTING,PROGRAMMING,LIT,FAULT};
 enum {PREPARE,ENABLE,UPDATE,VERIFY};
 static bool configured,ready,link_up,dark=true,only_probe,static_mode,multi_mode,boot_pending;
-static bool dfu_paused,dfu_resume_pending,profile_pending;
+static bool dfu_paused,dfu_resume_pending,profile_pending,saved_restore_pending;
 static uint8_t scope,brightness,work_chip,phase,multi_count;
 static uint8_t state,ack,media,chip,sw,group,r,g,b,probe_idx,reset_idx;
 static size_t pos;
@@ -73,10 +73,7 @@ void rgb_lab_init(void)
         if(addresses[i]<0x08||addresses[i]>0x77){fail(-EINVAL);return;}
         for(unsigned int j=0;j<i;++j)if(addresses[j]==addresses[i]){fail(-EINVAL);return;}
     }
-    ready=true;state=IDLE;boot_pending=true;
-#ifdef NRF54LM20A_WIRELESS_FULL
-    boot_pending=false; /* first bench session requires explicit Apply */
-#endif
+    ready=true;state=IDLE;saved_restore_pending=true;boot_pending=false;
     rgb_fx_load_settings(km_lab_active_profile());
     (void)chroma_reset_plan(&reset);
     nrf54lm20a_usb_debug_printf("[RGB] READY; output off; GCC cap=%u",CHROMA_GCC_LAB);
@@ -86,7 +83,7 @@ void rgb_lab_init(void)
 }
 void rgb_lab_factory_reset(void)
 {
-    rgb_lab_off();rgb_fx_load_settings(km_lab_active_profile());rgb_fx_reset_notice();boot_pending=ready;profile_pending=false;
+    saved_restore_pending=false;rgb_lab_off();rgb_fx_load_settings(km_lab_active_profile());rgb_fx_reset_notice();boot_pending=ready;profile_pending=false;
 }
 void rgb_lab_profile_changed(unsigned int profile)
 {
@@ -145,6 +142,10 @@ static void frame_complete(void)
         scope,chroma_static_count(scope),brightness,r,g,b);
     else nrf54lm20a_usb_debug_printf("[RGB] MULTI chip=%u pixels=%u pwm=%u,%u,%u",chip,multi_count,r,g,b);
 }
+void rgb_lab_request_saved_restore(void)
+{
+    if(ready)saved_restore_pending=true;
+}
 void rgb_lab_usb_epoch(bool retain,bool locked)
 {
     if(!ready)return;
@@ -170,6 +171,13 @@ void rgb_lab_service(bool link,bool idle,bool locked,bool retain)
     if(!link||locked||dfu_paused||!retain){
         if(!rgb_lab_quiet())rgb_lab_off();
         return;
+    }
+    if(rgb_saved_restore_ready(saved_restore_pending,link,idle,locked,dfu_paused,retain,true,state==IDLE&&dark)){
+        /* Link/mode/DFU/rail guards above and quiet worker are mandatory.
+         * Reload durable settings after cold start or a new USB session. */
+        rgb_fx_load_settings(km_lab_active_profile());
+        saved_restore_pending=false;boot_pending=true;profile_pending=false;
+        nrf54lm20a_usb_debug_printf("[RGB] POWER_ON_RESTORE P%u",km_lab_active_profile()+1);
     }
     int64_t now=k_uptime_get();
     if(state==LIT){
@@ -304,17 +312,17 @@ int rgb_lab_api(const uint8_t *q,size_t len,uint8_t out[32],bool idle,bool locke
     if(q[1]>=RGB_FX_POWER_GET){
         int result=rgb_fx_api(q,len,out,ready&&link_up&&!locked&&!dfu_paused,idle);
         if(result==1&&q[1]==RGB_FX_SETTINGS&&len>=3u&&q[2]==2u&&!sys_get_le32(out+16)){
-            rgb_lab_off();boot_pending=true;
+            saved_restore_pending=false;rgb_lab_off();boot_pending=true;
         }
         return result;
     }
     if(q[1]>=RGB_FX_SET){
         int result=rgb_fx_api(q,len,out,ready&&link_up&&!locked&&!dfu_paused,idle&&rgb_lab_quiet());
         /* A rejected or stale command must not cancel a queued profile start. */
-        if(q[1]==RGB_FX_SET&&result==1&&!sys_get_le32(out+16)){boot_pending=false;profile_pending=false;}
+        if(q[1]==RGB_FX_SET&&result==1&&!sys_get_le32(out+16)){saved_restore_pending=false;boot_pending=false;profile_pending=false;}
         return result;
     }
-    if(q[1]!=RGB_INFO&&!locked&&!dfu_paused&&(q[1]!=RGB_OFF||rgb_fx_profile_guard(q,len)||len<32u||q[30]!=0xa9u)){boot_pending=false;profile_pending=false;}
+    if(q[1]!=RGB_INFO&&!locked&&!dfu_paused&&(q[1]!=RGB_OFF||rgb_fx_profile_guard(q,len)||len<32u||q[30]!=0xa9u)){saved_restore_pending=false;boot_pending=false;profile_pending=false;}
     int rc=0;uint8_t cmd=q[1];
     if(cmd==RGB_INFO){}
     else if(cmd==RGB_OFF){

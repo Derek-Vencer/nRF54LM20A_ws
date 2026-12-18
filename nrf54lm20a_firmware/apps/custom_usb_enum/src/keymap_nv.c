@@ -24,6 +24,7 @@ static struct km_state *rgb_nv_owner;
 #define MACRO_ID(i) (UINT32_C(0x4d410001)+(i))
 #define MT_ID UINT32_C(0x4d540001)
 #define TG_ID UINT32_C(0x54470001)
+#define LAYER_ID UINT32_C(0x4c590001)
 #define NKRO_ID UINT32_C(0x4e4b0001)
 #define NV_PART DT_NODELABEL(storage_partition)
 BUILD_ASSERT(DT_SAME_NODE(DT_PARENT(DT_PARENT(NV_PART)),DT_NODELABEL(cpuapp_rram)));
@@ -49,6 +50,9 @@ BUILD_ASSERT(KM_STORE_SIZE+256u<SECTOR_SIZE);
 
 static struct zms_fs fs;
 static struct km_store store;
+static bool layer_dirty;
+static unsigned int layer_failures;
+static int64_t layer_due;
 static _Alignas(16) uint8_t verify[KM_STORE_SIZE];
 static _Alignas(16) uint8_t macro_record[KM_MACRO_RECORD_MAX];
 static struct km_macro_slot macro_read;
@@ -63,7 +67,7 @@ BUILD_ASSERT(KM_MACRO_RECORD_MAX+256u<SECTOR_SIZE);
  * Only this main-loop owner uses the mounted filesystem. */
 void km_nv_macro_load(struct km_state *k,struct km_macro *m)
 {
-    max_epoch=k->macro_epoch;
+    if(k->macro_epoch>max_epoch)max_epoch=k->macro_epoch;
     if(!store.ready)return;
     for(unsigned int i=0;i<KM_MACRO_COUNT;++i){
         ssize_t n=zms_get_data_length(&fs,MACRO_ID(i));uint32_t gen=0;
@@ -160,7 +164,7 @@ void km_nv_mt_load(const struct km_state *k,struct km_modtap *m)
 }
 bool km_nv_mt_ready(void)
 {
-    return store.ready&&!store.blocked&&!store.dirty&&!store.error;
+    return store.ready&&!store.blocked&&!store.dirty&&!layer_dirty&&!store.error;
 }
 int km_nv_mt_save(void *ctx,const struct km_mt_table *table)
 {
@@ -241,6 +245,22 @@ void km_nv_init(struct km_state *k)
         else rc=-EINVAL;
     }
     rc=km_store_init(&store,k,rc,read_record,write_record);
+    int lr=-ENOENT;
+    if(store.ready){
+        uint8_t record[KM_LAYER_RECORD_SIZE];
+        ssize_t len=zms_get_data_length(&fs,LAYER_ID);
+        if(len==(ssize_t)sizeof(record)){
+            if(zms_read(&fs,LAYER_ID,record,sizeof(record))==len){
+                /* Track even stale generations, so factory recovery cannot
+                 * accidentally make an orphaned preference current again. */
+                if(record[0]==1&&sys_get_le32(record+1)>max_epoch)
+                    max_epoch=sys_get_le32(record+1);
+                lr=rc?-EIO:km_layer_record_decode(k,record,sizeof(record));
+            }else lr=-EIO;
+        }else lr=len<0?(int)len:-EINVAL;
+    }
+    nrf54lm20a_usb_debug_printf("[LAYER_NV] LOAD rc=%d P%u force=%02x prefs=%02x/%02x/%02x",
+        lr,k->profile+1,k->forced_layer,k->preferred_layer[0],k->preferred_layer[1],k->preferred_layer[2]);
     nrf54lm20a_usb_debug_printf("[STORAGE] INIT ready=%d load=%u P%u rc=%d offset=0x%x size=%u",
         (int)store.ready,store.load,k->profile+1,rc,(unsigned int)fs.offset,
         (unsigned int)PARTITION_SIZE(storage_partition));
@@ -252,7 +272,27 @@ void km_nv_changed(void)
 #endif
     km_store_changed(&store,k_uptime_get());
 }
-void km_nv_service(const struct km_state *k,bool idle)
+void km_nv_layer_changed(void)
+{
+#if NRF54LM20A_USB_DFU
+    if(dfu_usb_locked())return;
+#endif
+    layer_dirty=true;layer_due=k_uptime_get()+KM_STORE_DELAY_MS;layer_failures=0;
+}
+static int layer_save(struct km_state *k)
+{
+    int rc=ensure_epoch(k);if(rc)return rc;
+    uint8_t data[KM_LAYER_RECORD_SIZE],check[KM_LAYER_RECORD_SIZE];
+    rc=km_layer_record_encode(k,data);if(rc)return rc;
+    ssize_t n=zms_write(&fs,LAYER_ID,data,sizeof(data));
+    if(n<0)return (int)n;
+    if(n!=0&&n!=(ssize_t)sizeof(data))return -EIO;
+    if(zms_get_data_length(&fs,LAYER_ID)!=(ssize_t)sizeof(check)||
+       zms_read(&fs,LAYER_ID,check,sizeof(check))!=(ssize_t)sizeof(check)||
+       memcmp(data,check,sizeof(data)))return -EIO;
+    return 0;
+}
+void km_nv_service(struct km_state *k,bool idle)
 {
     int64_t start=k_uptime_get();
     int rc=km_store_service(&store,k,start,idle);
@@ -260,13 +300,23 @@ void km_nv_service(const struct km_state *k,bool idle)
         k->profile+1,(unsigned int)store.writes,(unsigned int)(k_uptime_get()-start));
     else if(rc<0)nrf54lm20a_usb_debug_printf("[STORAGE] SAVE FAIL rc=%d attempts=%u blocked=%d",
         rc,store.failures,(int)store.blocked);
+#if NRF54LM20A_USB_DFU
+    if(dfu_usb_locked())return;
+#endif
+    if(idle&&layer_dirty&&store.ready&&!store.blocked&&!store.dirty&&layer_failures<3&&start>=layer_due){
+        rc=layer_save(k);
+        if(!rc){layer_dirty=false;layer_failures=0;}
+        else{++layer_failures;layer_due=k_uptime_get()+KM_STORE_RETRY_MS;}
+        nrf54lm20a_usb_debug_printf("[LAYER_NV] SAVE rc=%d prefs=%02x/%02x/%02x attempts=%u",
+            rc,k->preferred_layer[0],k->preferred_layer[1],k->preferred_layer[2],layer_failures);
+    }
 }
 int km_nv_factory(struct km_state *defaults)
 {
     if(max_epoch==UINT32_MAX)return -ERANGE;
     defaults->macro_epoch=max_epoch+1u;
     int rc=km_store_factory(&store,defaults);
-    if(!rc)max_epoch=defaults->macro_epoch;
+    if(!rc){max_epoch=defaults->macro_epoch;layer_dirty=false;layer_failures=0;}
     nrf54lm20a_usb_debug_printf("[STORAGE] FACTORY_RESET rc=%d writes=%u",rc,(unsigned int)store.writes);
     return rc;
 }

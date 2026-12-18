@@ -16,4 +16,11 @@ static inline struct rgb_resume_intent rgb_resume_epoch(struct rgb_resume_intent
     else if(!locked&&running)old.boot_pending=true;
     return old;
 }
+/* Saved preferences start only in an idle, valid physical USB session.
+ * Retained pending state survives startup before mode straps settle. */
+static inline bool rgb_saved_restore_ready(bool pending,bool link,bool idle,
+    bool locked,bool paused,bool retain,bool quiet,bool dark_idle)
+{
+    return pending&&link&&idle&&!locked&&!paused&&retain&&quiet&&dark_idle;
+}
 #endif

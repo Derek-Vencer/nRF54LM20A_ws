@@ -548,6 +548,9 @@ int main(void)
             nrf54lm20a_matrix_gpio_service(false,now);
             km_lab_reset(); /* queue release reports before disabling scanning */
             previous_usb_mode=keyboard_mode;
+#if NRF54LM20A_RGB_LAB
+            if(keyboard_mode&&!atomic_get(&fault))rgb_lab_request_saved_restore();
+#endif
             nrf54lm20a_usb_debug_printf("[WIRELESS_MODE] USB_KEYBOARD=%u; radio inactive", (unsigned)keyboard_mode);
         }
 #endif
@@ -559,6 +562,7 @@ int main(void)
             atomic_val_t removal=atomic_get(&rgb_vbus_removed);
             if(seen!=-1||removal!=rgb_seen_removal)
                 rgb_lab_usb_epoch(removal==rgb_seen_removal&&!atomic_get(&fault),dfu_usb_locked());
+            if(removal!=rgb_seen_removal&&!atomic_get(&fault))rgb_lab_request_saved_restore();
             rgb_seen_removal=removal;
 #endif
 #if NRF54LM20A_ENCODER_GPIO

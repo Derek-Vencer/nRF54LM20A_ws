@@ -59,6 +59,7 @@ int km_init(struct km_state *k, const km_layers defaults)
                 for (unsigned int r=0;r<NRF54LM20A_MATRIX_R;++r)
                     if(km_set(k,p,l,s,r,defaults[l][s][r]))return -EINVAL;
     k->layers=1;
+    memset(k->preferred_layer,KM_LAYER_AUTO,sizeof(k->preferred_layer));
     k->forced_layer=KM_LAYER_AUTO;
     return 0;
 }
@@ -72,6 +73,7 @@ int km_init_profiles(struct km_state *k,const km_layers defaults[KM_PROFILES])
                 for(unsigned int r=0;r<NRF54LM20A_MATRIX_R;++r)
                     if(km_set(k,p,l,s,r,defaults[p][l][s][r]))return -EINVAL;
     k->layers=1;
+    memset(k->preferred_layer,KM_LAYER_AUTO,sizeof(k->preferred_layer));
     k->forced_layer=KM_LAYER_AUTO;
     return 0;
 }
@@ -79,8 +81,8 @@ void km_reset(struct km_state *k)
 {
     memset(k->held,0,sizeof(k->held));km_socd_reset(&k->socd);
     memset(&k->previous,0,sizeof(k->previous));
-    k->layers=1;
-    k->forced_layer=KM_LAYER_AUTO;
+    k->forced_layer=k->preferred_layer[k->profile];
+    k->layers=k->forced_layer<KM_LAYERS?(uint8_t)((1u<<(k->forced_layer+1u))-1u):1u;
 }
 static km_action resolve(const struct km_state *k,unsigned int s,unsigned int r)
 {
@@ -93,6 +95,7 @@ static km_action resolve(const struct km_state *k,unsigned int s,unsigned int r)
 }
 static void layers(struct km_state *k)
 {
+    k->forced_layer=k->preferred_layer[k->profile];
     if(k->forced_layer<KM_LAYERS){
         k->layers=(uint8_t)((1u<<(k->forced_layer+1u))-1u);
         return;
@@ -104,10 +107,15 @@ static void layers(struct km_state *k)
             if(a==KM_LAYER(1)||a==KM_LAYER(2))k->layers|=(uint8_t)(1u<<(a&3u));
         }
 }
+int km_select_profile(struct km_state *k,unsigned int profile)
+{
+    if(!k||profile>=KM_PROFILES)return -EINVAL;
+    k->profile=(uint8_t)profile;layers(k);return 0;
+}
 int km_set_active_layer(struct km_state *k,unsigned int layer)
 {
-    if(!k||(layer>=KM_LAYERS&&layer!=KM_LAYER_AUTO))return -EINVAL;
-    k->forced_layer=(uint8_t)layer;
+    if(!k||k->profile>=KM_PROFILES||(layer>=KM_LAYERS&&layer!=KM_LAYER_AUTO))return -EINVAL;
+    k->preferred_layer[k->profile]=(uint8_t)layer;
     /* Only new presses use the new layer; the held action latch is unchanged. */
     layers(k);
     return 0;

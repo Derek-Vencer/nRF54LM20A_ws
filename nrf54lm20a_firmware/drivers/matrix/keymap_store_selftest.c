@@ -62,5 +62,18 @@ int km_store_selftest(void)
     CHECK(km_store_init(&t,&a,-EIO,rd,wr)<0&&!t.ready&&t.blocked);
     CHECK(km_store_factory(&t,&b)<0);
     CHECK(km_store_decode(&a,media,KM_STORE_SIZE-1u)<0);
+    CHECK(!km_init(&a,defaults)&&!km_init(&b,defaults));
+    a.macro_epoch=b.macro_epoch=42;
+    CHECK(!km_set_active_layer(&a,1)&&!km_select_profile(&a,1)&&!km_set_active_layer(&a,2));
+    uint8_t record[KM_LAYER_RECORD_SIZE];
+    CHECK(!km_layer_record_encode(&a,record));
+    CHECK(!km_select_profile(&b,1)&&!km_layer_record_decode(&b,record,sizeof(record)));
+    CHECK(b.forced_layer==2&&b.layers==7&&b.preferred_layer[0]==1&&b.preferred_layer[2]==KM_LAYER_AUTO);
+    CHECK(!km_select_profile(&b,0)&&b.layers==3);
+    record[7]=3;
+    CHECK(km_layer_record_decode(&b,record,sizeof(record))<0&&b.preferred_layer[2]==KM_LAYER_AUTO);
+    record[7]=KM_LAYER_AUTO;b.macro_epoch++;
+    CHECK(km_layer_record_decode(&b,record,sizeof(record))==-ESTALE);
+    CHECK(km_layer_record_decode(&b,record,sizeof(record)-1)<0);
     return 0;
 }

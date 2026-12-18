@@ -608,7 +608,7 @@ int km_lab_api(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE])
             return 1;
         }
     }
-    uint8_t old_profile=keymap.profile;
+    uint8_t old_profile=keymap.profile,old_forced=keymap.forced_layer;
     uint32_t old_socd_revision=keymap.socd.revision;
     km_action old_action=0;
     bool key_set=q&&len>=8&&q[0]==0xfa&&q[1]==RAW_API_KEY_SET&&
@@ -622,6 +622,7 @@ int km_lab_api(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE])
 #if NRF54LM20A_RGB_LAB
         if(keymap.profile!=old_profile)rgb_lab_profile_changed(keymap.profile);
 #endif
+        if(q[1]==RAW_API_LAYER_SET&&old_forced!=keymap.forced_layer)km_nv_layer_changed();
         if(keymap.profile!=old_profile||keymap.socd.revision!=old_socd_revision||
            (key_set&&old_action!=keymap.map[q[2]-1u][q[3]][q[5]][q[4]]))
             km_nv_changed();

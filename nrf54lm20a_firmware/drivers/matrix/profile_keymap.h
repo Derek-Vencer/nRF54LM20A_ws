@@ -26,6 +26,7 @@ struct km_state {
     km_action held[NRF54LM20A_MATRIX_S][NRF54LM20A_MATRIX_R];
     struct nrf54lm20a_matrix_frame previous;
     uint8_t profile, layers, forced_layer;
+    uint8_t preferred_layer[KM_PROFILES]; /* explicit selection, never transient Fn */
     struct km_socd socd;
     uint32_t macro_epoch; /* persisted generation; zero means no macro bank */
 };
@@ -42,6 +43,7 @@ uint16_t km_consumer_select(uint32_t mask,uint16_t previous);
 int km_set(struct km_state *k, unsigned int p, unsigned int l, unsigned int s, unsigned int r, km_action a);
 void km_reset(struct km_state *k);
 /* Lab override: 0..2 selects an effective mask, 0xff restores physical Fn. */
+int km_select_profile(struct km_state *k,unsigned int profile);
 int km_set_active_layer(struct km_state *k, unsigned int layer);
 int km_update(struct km_state *k, const struct nrf54lm20a_matrix_frame *frame,
               struct km_output *out, km_edge_fn emit);

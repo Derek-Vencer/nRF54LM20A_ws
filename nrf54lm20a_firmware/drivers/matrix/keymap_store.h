@@ -20,6 +20,9 @@ struct km_store {
     int (*write)(const uint8_t *data,size_t len);
     _Alignas(16) uint8_t record[KM_STORE_SIZE];
 };
+#define KM_LAYER_RECORD_SIZE (5u+KM_PROFILES)
+int km_layer_record_encode(const struct km_state *k,uint8_t out[KM_LAYER_RECORD_SIZE]);
+int km_layer_record_decode(struct km_state *k,const uint8_t *data,size_t len);
 int km_store_encode(const struct km_state *k,uint8_t *out,size_t len);
 int km_store_decode(struct km_state *k,const uint8_t *data,size_t len);
 int km_store_init(struct km_store *s,struct km_state *k,int mount_rc,

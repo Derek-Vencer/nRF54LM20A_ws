@@ -68,7 +68,7 @@ int raw_api_selftest(void)
             frame.s[0]=0;CHECK(!km_update(&k,&frame,&o,0)&&!nrf54lm20a_key_pressed(&o.keys,4+3*p+l));
         }
     }
-    /* Selection stays at L2 across profile changes; release retains old action. */
+    /* Each profile was set to L2; release retains old action. */
     q[1]=RAW_API_PROFILE_SET;q[2]=1;CHECK(raw_api_dispatch(&k,"x",q,3,out)==0&&k.layers==7);
     frame.s[0]=1;CHECK(!km_update(&k,&frame,&o,0)&&nrf54lm20a_key_pressed(&o.keys,6));
     q[1]=RAW_API_LAYER_SET;q[2]=0;CHECK(raw_api_dispatch(&k,"x",q,3,out)==0&&k.layers==1);
@@ -81,7 +81,12 @@ int raw_api_selftest(void)
     frame.s[0]=10;CHECK(!km_update(&k,&frame,&o,0)&&k.layers==7);
     frame.s[0]=0;CHECK(!km_update(&k,&frame,&o,0)&&k.layers==1);
     q[2]=2;CHECK(raw_api_dispatch(&k,"x",q,3,out)==0&&k.layers==7);
-    km_reset(&k);CHECK(k.forced_layer==KM_LAYER_AUTO&&k.layers==1&&k.map[2][2][0][0]==12);
+    km_reset(&k);CHECK(k.forced_layer==2&&k.layers==7&&k.map[2][2][0][0]==12);
+    CHECK(!km_set_active_layer(&k,1));
+    CHECK(!km_select_profile(&k,1)&&k.forced_layer==2&&k.layers==7);
+    CHECK(!km_select_profile(&k,2)&&!km_set_active_layer(&k,KM_LAYER_AUTO));
+    CHECK(!km_select_profile(&k,0)&&k.forced_layer==1&&k.layers==3);
+    CHECK(!km_select_profile(&k,2)&&k.forced_layer==KM_LAYER_AUTO&&k.layers==1);
     /* Extended Consumer codes survive FA62/70 unchanged. */
     q[1]=RAW_API_KEY_SET;q[2]=2;q[3]=1;q[4]=1;q[5]=3;q[6]=0x10;q[7]=0x6f;
     CHECK(raw_api_dispatch(&k,"x",q,8,out)==0);
@@ -114,3 +119,4 @@ int raw_api_selftest(void)
     q[0]=0;CHECK(raw_api_dispatch(&k,"x",q,32,out)<0);
     return 0;
 }
+
