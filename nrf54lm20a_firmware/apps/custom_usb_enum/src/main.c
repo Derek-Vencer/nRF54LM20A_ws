@@ -11,6 +11,9 @@
 #include <zephyr/usb/class/usbd_hid.h>
 #include "hid_report.h"
 #include "debug_hid.h"
+#ifdef NRF54LM20A_WIRELESS_INPUT_LAB
+#include "wireless_input.h"
+#endif
 #ifdef NRF54LM20A_PLATFORM_POLICY
 #include "platform_policy.h"
 #endif
@@ -46,11 +49,18 @@ BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(usbhs)));
 BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(vregusb)));
 BUILD_ASSERT(!DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(usbhs_bc12)));
 BUILD_ASSERT(!DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(radio)));
-#if !NRF54LM20A_ENCODER_GPIO
+#if !NRF54LM20A_ENCODER_GPIO && !defined(NRF54LM20A_WIRELESS_INPUT_LAB)
 BUILD_ASSERT(!DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(gpio0)));
 BUILD_ASSERT(!DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(gpio3)));
 #endif
-#if NRF54LM20A_MATRIX_GPIO
+#if defined(NRF54LM20A_WIRELESS_INPUT_LAB)
+BUILD_ASSERT(IS_ENABLED(CONFIG_GPIO));
+BUILD_ASSERT(NRF54LM20A_USB_DEBUG && NRF54LM20A_USB_TEST_ENABLE);
+BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(gpio0)));
+BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(gpio1)));
+BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(gpio2)));
+BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(gpio3)));
+#elif NRF54LM20A_MATRIX_GPIO
 BUILD_ASSERT(NRF54LM20A_USB_DEBUG);
 BUILD_ASSERT(NRF54LM20A_USB_ENUM_HS);
 BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(gpio1)));
@@ -78,7 +88,9 @@ USBD_DEVICE_DEFINE(enum_usbd, DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)),
                    NRF54LM20A_USB_VID, NRF54LM20A_USB_PID);
 USBD_DESC_LANG_DEFINE(enum_lang);
 USBD_DESC_MANUFACTURER_DEFINE(enum_mfr, "nRF54LM20A Lab");
-#if NRF54LM20A_KEYMAP_HID
+#if defined(NRF54LM20A_WIRELESS_INPUT_LAB)
+USBD_DESC_PRODUCT_DEFINE(enum_product, "nRF54LM20A Wireless GPIO Debug");
+#elif NRF54LM20A_KEYMAP_HID
 USBD_DESC_PRODUCT_DEFINE(enum_product, "nRF54LM20A USB Keymap Lab");
 #elif NRF54LM20A_MATRIX_GPIO
 USBD_DESC_PRODUCT_DEFINE(enum_product, "nRF54LM20A USB Matrix Lab");
@@ -472,8 +484,22 @@ int main(void)
     printk("[USB] VID=0x%04x PID=0x%04x bus_power_ma=%u\n",
            (unsigned int)NRF54LM20A_USB_VID, (unsigned int)NRF54LM20A_USB_PID,
            (unsigned int)NRF54LM20A_USB_POWER_MA);
+#ifdef NRF54LM20A_WIRELESS_INPUT_LAB
+    wireless_input_init();
+#endif
     rc = usb_start();
-    if (rc) { printk("[USB] init failed=%d\n", rc); return rc; }
+    if (rc) {
+        printk("[USB] init failed=%d\n", rc);
+#ifdef NRF54LM20A_WIRELESS_INPUT_LAB
+        /* Keep RTT diagnostics even if hub or physical USB is unavailable. */
+        for (;;) {
+            wireless_input_service(k_uptime_get(), false);
+            k_sleep(K_MSEC(5));
+        }
+#else
+        return rc;
+#endif
+    }
     nrf54lm20a_usb_debug_printf("[INIT] USB stack initialized");
     atomic_val_t seen = -1;
 #if NRF54LM20A_RGB_LAB
@@ -489,6 +515,10 @@ int main(void)
     for (;;) {
         atomic_val_t current = atomic_get(&epoch);
         int64_t now = k_uptime_get();
+#ifdef NRF54LM20A_WIRELESS_INPUT_LAB
+        wireless_input_service(now, atomic_get(&configuration) &&
+            !atomic_get(&fault) && !usbd_is_suspended(&enum_usbd));
+#endif
         if (current != seen) {
 #if NRF54LM20A_RGB_LAB
             /* Capture running intent BEFORE km_lab_reset() stops RGB. Both

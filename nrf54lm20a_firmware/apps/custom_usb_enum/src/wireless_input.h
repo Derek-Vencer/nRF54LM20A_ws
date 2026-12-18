@@ -1,0 +1,7 @@
+#ifndef NRF54LM20A_WIRELESS_INPUT_H
+#define NRF54LM20A_WIRELESS_INPUT_H
+#include <stdbool.h>
+#include <stdint.h>
+void wireless_input_init(void);
+void wireless_input_service(int64_t now, bool usb_configured);
+#endif

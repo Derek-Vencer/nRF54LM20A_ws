@@ -88,10 +88,18 @@ case "$role" in
     custom-keyboard-test-debug) build_one "$custom" custom_usb_enum keyboard_custom_keyboard_test_debug -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_MATRIX_GPIO=ON -DNRF54LM20A_ENCODER_GPIO=ON -DNRF54LM20A_KEYMAP_HID=ON -DNRF54LM20A_RAW_API=ON -DNRF54LM20A_KEYMAP_STORAGE=ON -DNRF54LM20A_ENCODER_REMAP=ON ;;
     wireless-bsp)
         [[ "$sku" == JP_WIRELESS ]] || { echo "Use JP_WIRELESS"; exit 2; }
-        # Do not activate physical USB/GPIO/radio or PWR/charger/LED/LCD.
-        export NRF54LM20A_USB_TEST_ENABLE=0 NRF54LM20A_RGB_TEST_ENABLE=0
-        export NRF54LM20A_MATRIX_TEST_ENABLE=0 NRF54LM20A_MATRIX_FULL_R=0
-        build_one "$custom" custom_usb_enum JP_WIRELESS -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON
+        export NRF54LM20A_RGB_TEST_ENABLE=0 NRF54LM20A_MATRIX_TEST_ENABLE=0 NRF54LM20A_MATRIX_FULL_R=0
+        case "${NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE:-0}" in
+            0)
+                export NRF54LM20A_USB_TEST_ENABLE=0
+                build_one "$custom" custom_usb_enum JP_WIRELESS -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON
+                ;;
+            1)
+                [[ "${NRF54LM20A_USB_TEST_ENABLE:-0}" == 1 ]] || { echo "Explicit USB test enable required"; exit 2; }
+                build_one "$custom" custom_usb_enum JP_WIRELESS_GPIO_DEBUG -- -DNRF54LM20A_USB_ENUM_HS=ON -DNRF54LM20A_USB_DEBUG=ON -DNRF54LM20A_WIRELESS_INPUT_LAB=ON
+                ;;
+            *) echo "NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE must be 0 or 1"; exit 2 ;;
+        esac
         ;;
     custom-usb-dfu-debug)
         [[ "${NRF54LM20A_USB_DFU_TEST_ENABLE:-0}" == 1 ]] || { echo "Explicit DFU test enable required"; exit 2; }
@@ -113,4 +121,8 @@ case "$role" in
         python3 "$app/scripts/dfu_package.py" build "$key" "$dest" "$version"
         ;;
 esac
-echo "Build complete. Compile-test images only; DO NOT flash nRF54LM20A PCBA."
+if [[ "$sku" == JP_WIRELESS && "${NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE:-0}" == 1 ]]; then
+    echo "Build complete. Input-only bench image: verify PCBA, supply and USB descriptor before programming; battery isolated."
+else
+    echo "Build complete. Compile-test images only; DO NOT flash nRF54LM20A PCBA."
+fi

@@ -1,1 +1,1 @@
-0.3.0.0 - Wireless BSP and Multi-SKU (compile-only phase 1)
+0.3.0.1 - Wireless GPIO Input and USB Debug Bring-up
