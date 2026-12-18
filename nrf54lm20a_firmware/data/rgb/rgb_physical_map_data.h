@@ -1,5 +1,5 @@
 /* Generated from JSON; do not hand-edit. */
-#define RGB_PHYSICAL_MAP_ID "db16aae9f2ce10bc"
+#define RGB_PHYSICAL_MAP_ID "52fcafccc6e7c6b2"
 const struct rgb_physical_position rgb_physical_map[FX_CHIPS][FX_GROUPS][FX_SWITCHES] = {
     [0][0][0] = {22,108,255,255,1,0},
     [0][0][1] = {31,240,255,255,1,0},

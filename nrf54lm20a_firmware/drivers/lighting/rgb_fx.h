@@ -1,5 +1,5 @@
-#ifndef CLAUDIA_RGB_FX_H
-#define CLAUDIA_RGB_FX_H
+#ifndef NRF54LM20A_RGB_FX_H
+#define NRF54LM20A_RGB_FX_H
 #include <stdbool.h>
 #include <stdint.h>
 #define FX_CHIPS 3u

@@ -3,8 +3,8 @@
 Parent v0.2.5.22: b4d81ed3a56029e315f96b9f45617fc66834fd54 (user compiled on NCS v3.4.3). User approved publishing derived RGB map and a brightness setting range of 0–100% on 2026-12-10. Do not publish signing keys, raw customer PDF/SCH or unrelated private configuration.
 
 ## Tracked map
-Canonical JSON, CSV, original v1.0 mapping specification, generated C header snapshot and geometric SVG are under data/rgb/. The original spec's 25% recommendation is historical and superseded by this release; the geometry and evidence status are unchanged. JSON SHA-256: db16aae9f2ce10bc8f3d38315194a063f6ea6967a058a885ccac90524c4210ec. CMake generates the header in the build directory from the tracked JSON and compares with the tracked header. No local RGB JSON path or override needed. Missing/invalid/mismatched mapping fails configure. Regenerate with:
-  python3 scripts/gen_rgb_physical_map.py data/rgb/Claudia_T1_RGB_Physical_Map_v1.0.json data/rgb/rgb_physical_map_data.h
+Canonical JSON, CSV, original v1.0 mapping specification, generated C header snapshot and geometric SVG are under data/rgb/. The original spec's 25% recommendation is historical and superseded by this release; the geometry and evidence status are unchanged. JSON SHA-256: 52fcafccc6e7c6b296c9dea39049e5ac2bcf823fef35279684982f5d437f7183. CMake generates the header in the build directory from the tracked JSON and compares with the tracked header. No local RGB JSON path or override needed. Missing/invalid/mismatched mapping fails configure. Regenerate with:
+  python3 scripts/gen_rgb_physical_map.py data/rgb/nRF54LM20A_RGB_Physical_Map_v1.0.json data/rgb/rgb_physical_map_data.h
 
 162 active (66/64/32), 110 unique default key triggers, 30 proposed control/encoder bindings disabled by default, 22 other positions without triggers. Excluded U16 group3 SW2/SW4 remain individually diagnosable. No geometry fallback. FX logs map hash prefix. Physical position and trigger validity remain separate; per-position optical verification is pending.
 

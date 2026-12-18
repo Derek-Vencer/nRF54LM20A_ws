@@ -1,5 +1,5 @@
-#ifndef CLAUDIA_RGB_PROFILE_H
-#define CLAUDIA_RGB_PROFILE_H
+#ifndef NRF54LM20A_RGB_PROFILE_H
+#define NRF54LM20A_RGB_PROFILE_H
 #include "rgb_fx.h"
 #include <string.h>
 #define FX_PROFILE_COUNT 3u

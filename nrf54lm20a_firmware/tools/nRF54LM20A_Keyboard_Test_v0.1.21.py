@@ -355,7 +355,7 @@ FX_MODES=("OFF", "Static Color", "Breathing", "Color Cycle", "Rainbow Wave", "Re
 FX_STATES=("Idle / off", "Starting", "Running", "Stopping", "Unsafe cleanup")
 RGB_MULTI_COUNTS=(1,2,4,8,16)
 RGB_STATIC_MAX=100
-RGB_MAP_SHA256="db16aae9f2ce10bc8f3d38315194a063f6ea6967a058a885ccac90524c4210ec"
+RGB_MAP_SHA256="52fcafccc6e7c6b296c9dea39049e5ac2bcf823fef35279684982f5d437f7183"
 RGB_SCOPES=("All keyboard zones", "U10 Left / Side-L", "U11 Right / Side-R", "U16 Media / Encoder / Logo")
 RGB_SCOPE_MASK=(7,1,2,4)
 RGB_STATES=('Idle / off','Probing','Resetting','Programming','Lit','Fault / off')
@@ -3292,7 +3292,7 @@ def rgb_power_selftest():
     print('[RGB_POWER_APP_SELFTEST] PASS: RX01 settings and direction, live I2C switch, explicit Off')
 
 def load_physical_map():
-    filename='Claudia_T1_RGB_Physical_Map_v1.0.json'
+    filename='nRF54LM20A_RGB_Physical_Map_v1.0.json'
     here=Path(__file__).resolve().parent
     for path in (here/filename,here.parent/'data'/'rgb'/filename,here/'data'/'rgb'/filename):
         if not path.is_file():continue

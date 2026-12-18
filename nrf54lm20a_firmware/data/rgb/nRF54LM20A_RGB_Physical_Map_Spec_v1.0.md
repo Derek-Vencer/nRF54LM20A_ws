@@ -1,4 +1,4 @@
-# Claudia T1 / T2 US — RGB Physical Mapping Specification v1.0
+# nRF54LM20A T1 / T2 US — RGB Physical Mapping Specification v1.0
 
 日期：2026-12-10  
 目標：Firmware v0.2.5.23 / Test App v0.1.18  
@@ -6,9 +6,9 @@
 
 ## 1. 來源與資料優先序
 
-- `Claudia_T1_T2_Wire_Keyboard_US_PCB_Gerber_V1.3-20261113.pdf` 第 3 頁 Assembly Top：全盤座標基準、110 個 BL 及 LED21–54 的位置。
+- `nRF54LM20A T1/T2 US wired keyboard PCB Gerber V1.3 (2026-11-13)` 第 3 頁 Assembly Top：全盤座標基準、110 個 BL 及 LED21–54 的位置。
 - 同 PDF 第 4 頁 Assembly Bottom：LED1–20 側燈位置；第 2 頁用作 110 個 BL 共用點的 Top/Bottom 配準與側燈位置交叉核對。
-- `Claudia_T1_US_Key Matrix_SCH_V1.2-20260930.pdf` 第 4 頁：U10/U11 按鍵 BL 與側燈 LED 元件代號；第 5 頁：U16 Media LED Matrix。
+- `nRF54LM20A T1 US key matrix schematic V1.2 (2026-09-30)` 第 4 頁：U10/U11 按鍵 BL 與側燈 LED 元件代號；第 5 頁：U16 Media LED Matrix。
 - `nRF54LM20A_Keyboard_Test_v0.1.17.py`：RGB_ROWS、layout()、PHYSICAL_MASK；沿用既有 RGB 電氣通道及實體鍵盤 R/S。App 的 GUI tile X/Y 不是機構座標，不使用。
 - v0.2.5.21 硬體 Bring-up：U10=0x60、U11=0x63、U16=0x6F，66+64+32=162；維持已確認的 Mapping、BGR channel 順序及兩個 U16 排除點。
 
@@ -34,7 +34,7 @@ U16 Group 3 SW2（LED34，Logo2/NC）與 SW4（LED36，B: Mic mute / G,R: Logo4�
 
 ## 4. Data schema / canonical source
 
-`Claudia_T1_RGB_Physical_Map_v1.0.json` 是規格資料主表，CSV 為便於人工檢視的同源 162 筆有效位置。JSON 包含 metadata、positions、excluded；CSV 僅含 positions。
+`nRF54LM20A_RGB_Physical_Map_v1.0.json` 是規格資料主表，CSV 為便於人工檢視的同源 162 筆有效位置。JSON 包含 metadata、positions、excluded；CSV 僅含 positions。
 
 | 欄位 | 定義 |
 |---|---|

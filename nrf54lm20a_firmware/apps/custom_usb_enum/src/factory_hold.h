@@ -1,5 +1,5 @@
-#ifndef CLAUDIA_FACTORY_HOLD_H
-#define CLAUDIA_FACTORY_HOLD_H
+#ifndef NRF54LM20A_FACTORY_HOLD_H
+#define NRF54LM20A_FACTORY_HOLD_H
 #include <stdbool.h>
 #include <stdint.h>
 #define KM_FACTORY_HOLD_MS 10000u

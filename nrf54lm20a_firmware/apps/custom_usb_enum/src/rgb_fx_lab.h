@@ -1,5 +1,5 @@
-#ifndef CLAUDIA_RGB_FX_LAB_H
-#define CLAUDIA_RGB_FX_LAB_H
+#ifndef NRF54LM20A_RGB_FX_LAB_H
+#define NRF54LM20A_RGB_FX_LAB_H
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

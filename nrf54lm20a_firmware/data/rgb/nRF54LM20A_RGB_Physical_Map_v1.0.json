@@ -1,9 +1,9 @@
 {
   "metadata": {
     "revision": "RGB-PHYSICAL-MAP-US-V1.0-review",
-    "pcb": "Claudia_T1_T2_Wire_Keyboard_US_PCB_Gerber_V1.3-20261113.pdf",
+    "pcb": "nRF54LM20A T1/T2 US wired keyboard PCB Gerber V1.3 (2026-11-13)",
     "pcb_sha256": "26e4c652f6f97846c2aa65dedd7b4ee4222755307bcb1e660251543d36cee85a",
-    "schematic": "Claudia_T1_US_Key Matrix_SCH_V1.2-20260930.pdf p4-p5",
+    "schematic": "nRF54LM20A T1 US key matrix schematic V1.2 (2026-09-30) p4-p5",
     "app": "nRF54LM20A_Keyboard_Test_v0.1.17.py",
     "app_sha256": "435faa29ffdf3ef946c1b1a745aa6231e1b62a320c7e7d5315114feb7933a69a",
     "origin_pdf_pt": [
