@@ -526,6 +526,9 @@ int main(void)
     int64_t last_ms = 0;
 #endif
     int64_t next_log = k_uptime_get() + 2000;
+#if NRF54LM20A_USB_DFU && NRF54LM20A_KEYMAP_HID
+    bool previous_dfu_input=false;
+#endif
 #ifdef NRF54LM20A_WIRELESS_FULL
     bool previous_usb_mode=false;
 #endif
@@ -571,8 +574,33 @@ int main(void)
             initial = true;
 #endif
         }
+        bool input_active=keyboard_mode;
+#if NRF54LM20A_USB_DFU && NRF54LM20A_KEYMAP_HID
+        /* D2 requires all physical input and HID reports quiet before taking
+         * staging ownership. RawHID runs in this main loop after scanning,
+         * so no further input is dispatched once D2 has succeeded.
+         * Preserve the validated idle snapshot during transfer; do not bypass
+         * the existing DFU io_quiet, power, storage or authenticated gates. */
+        bool dfu_input=dfu_usb_input_owned();
+        input_active=keyboard_mode&&!dfu_input;
+        if(dfu_input!=previous_dfu_input){
+            if(!dfu_input){
+                /* Discard pre-lock state and re-arm only on an all-up frame.
+                 * Held keys / rotary steps must never replay after abort. */
+                km_lab_reset();
+                last_k=last_m=now;
+            }
+            previous_dfu_input=dfu_input;
+            nrf54lm20a_usb_debug_printf("[DFU_INPUT] %s",dfu_input?"LOCKED":"UNLOCKED; wait all keys released");
+        }
+#endif
+        (void)input_active;
 #if NRF54LM20A_KEYMAP_HID
-        if(atomic_get(&enabled)&&atomic_get(&ready)&&atomic_get(&configuration)&&
+        if(
+#if NRF54LM20A_USB_DFU
+           !dfu_input&&
+#endif
+           atomic_get(&enabled)&&atomic_get(&ready)&&atomic_get(&configuration)&&
            !atomic_get(&fault)&&!usbd_is_suspended(&enum_usbd)&&atomic_cas(&busy,0,1)){
             atomic_val_t ki=atomic_get(&idle_ms),mi=atomic_get(&media_idle_ms);
             bool boot=km_lab_boot_protocol();
@@ -628,17 +656,17 @@ int main(void)
             nrf54lm20a_usb_debug_pump();
 #endif
 #if NRF54LM20A_MATRIX_GPIO
-        nrf54lm20a_matrix_gpio_service(keyboard_mode && atomic_get(&enabled) && atomic_get(&ready) &&
+        nrf54lm20a_matrix_gpio_service(input_active && atomic_get(&enabled) && atomic_get(&ready) &&
             atomic_get(&configuration) && !atomic_get(&fault) &&
             !usbd_is_suspended(&enum_usbd), now);
 #endif
 #if NRF54LM20A_ENCODER_GPIO
-        nrf54lm20a_encoder_gpio_service(keyboard_mode && atomic_get(&enabled) && atomic_get(&ready) &&
+        nrf54lm20a_encoder_gpio_service(input_active && atomic_get(&enabled) && atomic_get(&ready) &&
             atomic_get(&configuration) && !atomic_get(&fault) &&
             !usbd_is_suspended(&enum_usbd), now);
 #endif
 #if NRF54LM20A_KEYMAP_STORAGE
-        km_lab_macro_service(keyboard_mode && atomic_get(&enabled) && atomic_get(&ready) &&
+        km_lab_macro_service(input_active && atomic_get(&enabled) && atomic_get(&ready) &&
             atomic_get(&configuration) && !atomic_get(&fault) && !atomic_get(&busy) &&
             !usbd_is_suspended(&enum_usbd) && atomic_get(&epoch)==current);
 #endif
@@ -654,7 +682,7 @@ int main(void)
             atomic_get(&configuration) && !atomic_get(&fault) && !usbd_is_suspended(&enum_usbd));
 #endif
 #if NRF54LM20A_KEYMAP_STORAGE
-        km_lab_storage_service(keyboard_mode && atomic_get(&enabled) && atomic_get(&ready) &&
+        km_lab_storage_service(input_active && atomic_get(&enabled) && atomic_get(&ready) &&
             atomic_get(&configuration) && !atomic_get(&fault) && !atomic_get(&busy) &&
             !usbd_is_suspended(&enum_usbd) && atomic_get(&epoch)==current);
 #endif

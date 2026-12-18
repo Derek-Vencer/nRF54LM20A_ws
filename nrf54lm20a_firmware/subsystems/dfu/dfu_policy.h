@@ -62,6 +62,13 @@ void nrf54lm20a_dfu_cancel(struct nrf54lm20a_dfu_policy *d);
 int nrf54lm20a_dfu_cleanup(struct nrf54lm20a_dfu_policy *d, bool quiesced,
                          bool no_boot_request, bool staging_safe);
 bool nrf54lm20a_dfu_busy(const struct nrf54lm20a_dfu_policy *d);
+/* Own physical input only for an accepted staging transaction (including
+ * staged verification, boot marking and required cleanup/recovery).
+ * A fresh trial boot has no active transaction: allow keyboard testing. */
+static inline bool nrf54lm20a_dfu_input_owned(const struct nrf54lm20a_dfu_policy *d)
+{
+    return d && d->initialized && d->state != NRF54LM20A_DFU_IDLE;
+}
 
 enum nrf54lm20a_dfu_health { NRF54LM20A_DFU_HEALTH_PENDING, NRF54LM20A_DFU_HEALTH_PASS, NRF54LM20A_DFU_HEALTH_FAIL };
 enum nrf54lm20a_dfu_trial { NRF54LM20A_DFU_HOLD, NRF54LM20A_DFU_CONFIRM_ELIGIBLE, NRF54LM20A_DFU_REVERT_REQUEST };

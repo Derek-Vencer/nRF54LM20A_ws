@@ -60,6 +60,10 @@ static struct nrf54lm20a_dfu_gate gate(void)
         .revert_supported=ready
     };
 }
+bool dfu_usb_input_owned(void)
+{
+    return nrf54lm20a_dfu_input_owned(&policy);
+}
 bool dfu_usb_locked(void)
 {
     return !confirmed||reboot_pending||(policy.initialized&&nrf54lm20a_dfu_busy(&policy));
@@ -285,7 +289,7 @@ int dfu_usb_api(const uint8_t *q,size_t len,uint8_t out[32])
     else if(cmd==KDF_FINISH)rc=finish();
     else if(cmd==KDF_TEST)rc=test();
     deadline=k_uptime_get()+(policy.state==NRF54LM20A_DFU_VERIFIED?300000:30000);
-    if(cmd!=KDF_DATA&&cmd!=KDF_MANIFEST_PART)
+    if(rc||(cmd!=KDF_DATA&&cmd!=KDF_MANIFEST_PART))
         nrf54lm20a_usb_debug_printf("[DFU] cmd=%02x rc=%d state=%u written=%u",cmd,rc,(unsigned int)policy.state,(unsigned int)policy.written);
     reply(cmd,rc,out);return 1;
 }

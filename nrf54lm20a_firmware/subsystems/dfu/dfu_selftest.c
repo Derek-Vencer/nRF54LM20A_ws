@@ -23,9 +23,14 @@ int nrf54lm20a_dfu_selftest(void)
     struct nrf54lm20a_dfu_gate g = ok;
     uint32_t token, old;
     CHECK(nrf54lm20a_dfu_busy(&d));
+    CHECK(!nrf54lm20a_dfu_input_owned(&d));
     CHECK(nrf54lm20a_dfu_init(&d, (struct nrf54lm20a_dfu_config){0}) == -EINVAL);
     CHECK(nrf54lm20a_dfu_init(&d, cfg) == 0 && !nrf54lm20a_dfu_busy(&d));
-    g.power_ok = false;
+    CHECK(!nrf54lm20a_dfu_input_owned(&d)); /* idle or fresh trial */
+    g.io_quiet = false;
+    CHECK(nrf54lm20a_dfu_begin(&d, &img, g, true) == -EACCES);
+    CHECK(!nrf54lm20a_dfu_input_owned(&d)); /* rejected D2 cannot freeze inputs */
+    g = ok; g.power_ok = false;
     CHECK(nrf54lm20a_dfu_begin(&d, &img, g, true) == -EACCES);
     g = ok; g.revert_supported = false;
     CHECK(nrf54lm20a_dfu_begin(&d, &img, g, true) == -EACCES);
@@ -43,6 +48,7 @@ int nrf54lm20a_dfu_selftest(void)
     bad.size = 0;
     CHECK(nrf54lm20a_dfu_begin(&d, &bad, ok, true) == -ERANGE);
     CHECK(nrf54lm20a_dfu_begin(&d, &img, ok, true) == 0 && nrf54lm20a_dfu_busy(&d));
+    CHECK(nrf54lm20a_dfu_input_owned(&d));
     CHECK(nrf54lm20a_dfu_begin(&d, &img, ok, true) == -EBUSY);
     CHECK(nrf54lm20a_dfu_request_test(&d, ok) == -EPERM);
     CHECK(nrf54lm20a_dfu_finish(&d, ok) == -EAGAIN);
@@ -61,10 +67,13 @@ int nrf54lm20a_dfu_selftest(void)
     CHECK(nrf54lm20a_dfu_prepare(&d, ok, 64, 64, &token) == 0);
     CHECK(nrf54lm20a_dfu_written(&d, ok, token, 0) == 0 && d.written == 128);
     CHECK(nrf54lm20a_dfu_finish(&d, ok) == 0 && d.state == NRF54LM20A_DFU_VERIFYING);
+    CHECK(nrf54lm20a_dfu_input_owned(&d));
     bad = img; bad.sha256[31] ^= 1;
     CHECK(nrf54lm20a_dfu_verified(&d, ok, &bad, true) == -EBADMSG && d.state == NRF54LM20A_DFU_ABORT_REQUIRED);
     CHECK(nrf54lm20a_dfu_cleanup(&d, false, true, true) == -EBUSY && nrf54lm20a_dfu_busy(&d));
+    CHECK(nrf54lm20a_dfu_input_owned(&d));
     CHECK(nrf54lm20a_dfu_cleanup(&d, true, true, true) == 0 && !nrf54lm20a_dfu_busy(&d));
+    CHECK(!nrf54lm20a_dfu_input_owned(&d));
     CHECK(nrf54lm20a_dfu_begin(&d, &img, ok, true) == 0);
     CHECK(nrf54lm20a_dfu_prepare(&d, ok, 0, 128, &token) == 0 && token > old);
     CHECK(nrf54lm20a_dfu_written(&d, ok, old, 0) == -ESTALE);
@@ -97,6 +106,7 @@ int nrf54lm20a_dfu_selftest(void)
     CHECK(nrf54lm20a_dfu_request_test(&d, ok) == 0);
     CHECK(nrf54lm20a_dfu_reboot_check(&d, ok) == -EPERM);
     CHECK(nrf54lm20a_dfu_test_marked(&d, ok, 0) == 0 && d.state == NRF54LM20A_DFU_REBOOT_READY);
+    CHECK(nrf54lm20a_dfu_input_owned(&d));
     CHECK(nrf54lm20a_dfu_reboot_check(&d, ok) == 0 && nrf54lm20a_dfu_busy(&d));
     g = ok; g.io_quiet = false;
     CHECK(nrf54lm20a_dfu_reboot_check(&d, g) == -EACCES && d.state == NRF54LM20A_DFU_RECOVERY_REQUIRED);
