@@ -6,11 +6,13 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/i2c.h>
+#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/printk.h>
 #include <errno.h>
 #include "wireless_input.h"
 #include "wireless_power.h"
+#include "wireless_power_diag.h"
 #include "debug_hid.h"
 #define CHARGER 0x6b
 #define GAUGE 0x55
@@ -48,6 +50,52 @@ static int gauge16(uint8_t reg, uint16_t *v)
 static bool charge_disabled_pin(void)
 {
     return ce_configured && gpio_pin_get_raw(ce.port, ce.pin) == 1;
+}
+/* Main-loop is the sole battery_bus owner; stock gpio-i2c is idle
+ * during this bounded diagnostic. DTS open-drain flags are unchanged. */
+static int64_t next_diag;
+static bool diag_usb_seen;
+static int diag_set(bool clock,int release)
+{
+    const struct gpio_dt_spec *p=clock?&scl:&sda;
+    return gpio_pin_set_dt(p,release);
+}
+static int diag_get(bool clock)
+{
+    const struct gpio_dt_spec *p=clock?&scl:&sda;
+    return gpio_pin_get_raw(p->port,p->pin);
+}
+static bool diag_allowed(void)
+{
+    return wireless_input_usb_mode() && charge_disabled_pin();
+}
+static void diag_delay(unsigned us){k_busy_wait(us);}
+static void gauge_diagnostics(void)
+{
+    const struct wl_diag_bus b={diag_set,diag_get,diag_allowed,diag_delay};
+    printk("[U8_GPOUT] level=%d drive=INPUT_ONLY wake=BLOCKED_ELECTRICAL_UNVERIFIED shutdown=NOT_SENT\n",
+        wireless_input_alarm_raw());
+    for(unsigned half=5;half<=10;half+=5){
+        struct wl_diag_result r=wl_diag_probe(&b,half);
+        printk("[U8_ACK] nominal_khz=%u addr=0x55 W_ACK=%d REG_ACK=%d R_ACK=%d rc=%d stop_rc=%d VOLT_RAW=0x%04x SDA=%d SCL=%d\n",
+            500u/half,r.address_w,r.pointer,r.address_r,r.rc,r.stop_rc,
+            (unsigned)r.voltage,diag_get(false),diag_get(true));
+        if(!diag_allowed())break;
+    }
+}
+static void reset_diagnostics(void)
+{
+    uint32_t cause=0,supported=0;
+    int rc=hwinfo_get_reset_cause(&cause);
+    int src=hwinfo_get_supported_reset_cause(&supported);
+    printk("[MCU_RESET] rc=%d cause=0x%08x supported_rc=%d supported=0x%08x sticky=1\n",
+        rc,(unsigned)cause,src,(unsigned)supported);
+    if(!rc){
+        printk("[MCU_RESET] PIN=%u SOFTWARE=%u BROWNOUT=%u POR=%u WATCHDOG=%u DEBUG=%u LOCKUP=%u LOW_POWER_WAKE=%u (unsupported bits not evidence)\n",
+            !!(cause&RESET_PIN),!!(cause&RESET_SOFTWARE),!!(cause&RESET_BROWNOUT),
+            !!(cause&RESET_POR),!!(cause&RESET_WATCHDOG),!!(cause&RESET_DEBUG),
+            !!(cause&RESET_CPU_LOCKUP),!!(cause&RESET_LOW_POWER_WAKE));
+    }
 }
 /* Only non-mutating Control queries, accessible even when sealed.
  * No battery-model, unseal, CFGUPDATE, reset or shutdown command. */
@@ -121,6 +169,7 @@ static void service_hold(bool path_ready)
 }
 void wireless_power_init(void)
 {
+    reset_diagnostics();
     /* Active-low CE: inactive high with input buffer enabled for readback.
      * External pull-up keeps CE high during MCU reset. */
     int rc = gpio_is_ready_dt(&ce) ?
@@ -142,6 +191,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
     if (!charge_disabled_pin() || mode==WL_OFF_REQUEST ||
         now-usb_path_verified_at>2500) usb_path_prepared=false;
     service_hold(usb_path_prepared);
+    if (!wireless_input_usb_mode()) diag_usb_seen=false;
     if(now>=next_alive){
         next_alive=now+1000;
         printk("[BATTERY_ALIVE] t=%ums mode=%s usb_cfg=%u hold=%u source=%s u6_usb_ready=%u u8_usb_ready=%u\n",
@@ -184,6 +234,9 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
         nrf54lm20a_usb_debug_printf("[WIRELESS_POWER] PATH mode=%s U6 rc=%d id=0x%02x no_verified_path",
             names[mode], rc, (unsigned)id);
     } else {
+        printk("[U6_FAULT] raw=0x%02x VBUS=%u BAT=%u SYS=%u OTG=%u TSHUT=%u TS_STAT=%u TS=%s\n",
+            (unsigned)fault,!!(fault&0x80),!!(fault&0x40),!!(fault&0x20),
+            !!(fault&0x10),!!(fault&8),(unsigned)(fault&7),wl_ts_name(fault));
         bool normal = (ctrl3 & 0x4bu) == 0;
         int pg=wireless_input_pg_raw();
         last_source=wl_source_eval(mode,pg,st1,ctrl3,fault);
@@ -218,6 +271,11 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
      * while external power is still available. Never defer Control writes
      * to Wireless mode, and never guess a pack configuration. */
     const bool usb_mode=mode==WL_USB && wireless_input_usb_mode();
+    if (usb_mode && (!diag_usb_seen || (!gauge_prepared && now>=next_diag))) {
+        gauge_diagnostics();
+        diag_usb_seen=true;
+        next_diag=now+10000;
+    }
     if (usb_mode && !gauge_prepared) {
         int grc=gauge_preinit();
         if(grc) {
