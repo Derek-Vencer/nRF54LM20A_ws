@@ -3,6 +3,16 @@
 #include "wireless_u6_pack_profile.h"
 int main(void)
 {
+    unsigned ppm=0;
+    assert(U6_PACK_CAPACITY_MAH==4200 && U6_PACK_STANDARD_MA==840);
+    assert(!u6_pack_voltage_diagnostic_ok(888));
+    assert(!u6_pack_voltage_diagnostic_ok(2999));
+    assert(u6_pack_voltage_diagnostic_ok(3700));
+    assert(!u6_pack_voltage_diagnostic_ok(4201));
+    assert(u6_pack_ts_ratio(615,&ppm) && ppm==591015);
+    assert(!u6_pack_ts_ratio(0,&ppm));
+    assert(!u6_pack_ts_ratio(0x3ff,&ppm));
+    assert(!u6_pack_ts_ratio(0x1000,&ppm));
     struct u6_charge_control c={0};
     assert(!u6_charge_profile_valid(&u6_pack_profile));
     assert(u6_charge_step(&c,false,false)==U6_CHARGE_NONE);
