@@ -402,19 +402,64 @@ static void charge_stop(void)
     if(rc)hold_safety_latched=true;
     nrf54lm20a_usb_debug_printf("[U6_CHARGE_STOP] CE_RC=%d EN_CHG_RC=%d LATCHED=1",rc,irc);
 }
-/* Once per boot, verify only the register bit. CE remains HIGH throughout;
- * never assert CE, bypass TS, or change charge current/voltage registers.
- * Clear EN_CHG before restoring any ADC configuration, even after USB loss. */
-static bool enchg_probe_attempted;
+/* One bounded register test per stable external-USB mode/session.
+ * CE remains HIGH. Actual charge authorization and fault latch unchanged. */
+static struct u6_probe_session enchg_session;
+static int64_t enchg_next_attempt;
+static struct {
+    bool valid, readback_ok, iv, vv, unexpected;
+    uint32_t seq;
+    int rc,cleanup,restore,ma,mv;
+    uint8_t before, after;
+    uint16_t iraw,vraw;
+} enchg_result;
 static bool enchg_probe_live(enum wl_supply_mode mode,atomic_val_t edge)
 {
-    return ts_usb_guard(mode,edge) && wireless_input_chg_sense_raw()==1;
+    bool stable=(mode==WL_USB && wireless_input_usb_mode()) ||
+        (mode==WL_WIRELESS_USB && wireless_input_wireless_switch());
+    return stable && wireless_input_vbus_present() &&
+        wireless_input_pg_raw()==0 && charge_disabled_pin() &&
+        wireless_input_chg_sense_raw()==1 && !charge_active() &&
+        atomic_get(&adc_usb_removed)==edge && u6_comm_ready && u6_path_ready &&
+        !hold_safety_latched && charge.state!=U6_CHARGE_LATCHED;
+}
+/* Narrow exception for diagnostic ADC registers only in Wireless+USB.
+ * All other ADC/path writes retain the USB-mode-only restriction. */
+static int enchg_adc_write(uint8_t reg,uint8_t value,enum wl_supply_mode mode,atomic_val_t edge)
+{
+    if((reg!=U6_ADC_CTRL && reg!=U6_ADC_MASK) || !enchg_probe_live(mode,edge))return -EAGAIN;
+    int rc=i2c_reg_write_byte(bus,CHARGER,reg,value);
+    uint8_t actual=0;
+    if(!rc)rc=rd8(reg,&actual);
+    if(!rc && actual!=value)rc=-EIO;
+    return rc;
+}
+static void enchg_probe_report(int64_t now,enum wl_supply_mode mode,bool usb_configured)
+{
+    const char *state=charge.state==U6_CHARGE_LATCHED || hold_safety_latched?"LATCHED":
+        !enchg_session.external || !usb_configured?"WAIT_USB":
+        enchg_session.attempted?"DONE":
+        !adc_ready || now<adc_warm_until?"WAIT_ADC":
+        !enchg_probe_live(mode,atomic_get(&adc_usb_removed))?"WAIT_PHYSICAL":
+        now<enchg_next_attempt?"RATE_LIMIT":"READY";
+    printk("[U6_CHARGE_RECHECK] SEQ=%u MODE=%u STATE=%s REAL_CHARGE=%u\n",
+        (unsigned)enchg_session.seq,(unsigned)mode,state,(unsigned)charge_active());
+    if(enchg_result.valid){
+        printk("[U6_EN_CHG_CACHED] SEQ=%u CURRENT=%u SET=%u BEFORE=%02x AFTER=%02x RC=%d CLEAR_RC=%d RESTORE=%d\n",
+            (unsigned)enchg_result.seq,(unsigned)(enchg_result.seq==enchg_session.seq),
+            (unsigned)enchg_result.readback_ok,(unsigned)enchg_result.before,(unsigned)enchg_result.after,
+            enchg_result.rc,enchg_result.cleanup,enchg_result.restore);
+        printk("[U6_EN_CHG_CACHED_ADC] IBAT=%d raw=%04x valid=%u VBAT=%d raw=%04x valid=%u UNEXPECTED=%u\n",
+            enchg_result.ma,(unsigned)enchg_result.iraw,(unsigned)enchg_result.iv,
+            enchg_result.mv,(unsigned)enchg_result.vraw,(unsigned)enchg_result.vv,(unsigned)enchg_result.unexpected);
+    }
 }
 static void enchg_probe(int64_t now,enum wl_supply_mode mode)
 {
     atomic_val_t edge=atomic_get(&adc_usb_removed);
-    if(enchg_probe_attempted || charge.state==U6_CHARGE_LATCHED ||
-        !adc_ready || now<adc_warm_until || !fresh_probe.t ||
+    if(enchg_session.attempted || !enchg_session.external ||
+        enchg_session.mode!=mode || now<enchg_next_attempt ||
+        charge.state==U6_CHARGE_LATCHED || !adc_ready || now<adc_warm_until ||
         !enchg_probe_live(mode,edge))return;
     uint8_t original=0,st1=0,fault=0,status=0,actual=0,ctrl=0;
     int rc=rd8(CTRL1,&original);
@@ -429,12 +474,13 @@ static void enchg_probe(int64_t now,enum wl_supply_mode mode)
             rc,(unsigned)original,(unsigned)st1,(unsigned)fault);
         return;
     }
-    enchg_probe_attempted=true;
+    enchg_session.attempted=true;
+    enchg_next_attempt=now+3000;
     adc_ready=false;
     fresh_probe.valid=false;
-    rc=adc_write(U6_ADC_CTRL,0,mode);
+    rc=enchg_adc_write(U6_ADC_CTRL,0,mode,edge);
     if(!rc && !enchg_probe_live(mode,edge))rc=-EAGAIN;
-    if(!rc)rc=adc_write(U6_ADC_MASK,0xafu,mode); /* IBAT + VBAT */
+    if(!rc)rc=enchg_adc_write(U6_ADC_MASK,0xafu,mode,edge); /* IBAT + VBAT */
     if(!rc && !enchg_probe_live(mode,edge))rc=-EAGAIN;
     bool attempted=false,readback_ok=false,done=false,unexpected=false;
     if(!rc){
@@ -491,17 +537,25 @@ static void enchg_probe(int64_t now,enum wl_supply_mode mode)
     }
     int restore=-EAGAIN;
     if(!cleanup && !unexpected && enchg_probe_live(mode,edge)){
-        restore=adc_write(U6_ADC_CTRL,0,mode);
+        restore=enchg_adc_write(U6_ADC_CTRL,0,mode,edge);
         if(!restore && enchg_probe_live(mode,edge))
-            restore=adc_write(U6_ADC_MASK,U6_ADC_CHANNELS,mode);
+            restore=enchg_adc_write(U6_ADC_MASK,U6_ADC_CHANNELS,mode,edge);
         else if(!restore)restore=-EAGAIN;
         if(!restore && enchg_probe_live(mode,edge))
-            restore=adc_write(U6_ADC_CTRL,U6_ADC_CONFIG,mode);
+            restore=enchg_adc_write(U6_ADC_CTRL,U6_ADC_CONFIG,mode,edge);
         else if(!restore)restore=-EAGAIN;
         if(!restore && !enchg_probe_live(mode,edge))restore=-EAGAIN;
         adc_ready=restore==0;
         adc_warm_until=k_uptime_get()+U6_ADC_SETTLE_MS;
     }
+    enchg_result.valid=true;
+    enchg_result.seq=enchg_session.seq;
+    enchg_result.readback_ok=readback_ok;
+    enchg_result.iv=iv; enchg_result.vv=vv; enchg_result.unexpected=unexpected;
+    enchg_result.rc=rc; enchg_result.cleanup=cleanup; enchg_result.restore=restore;
+    enchg_result.ma=ma; enchg_result.mv=mv;
+    enchg_result.before=original; enchg_result.after=off;
+    enchg_result.iraw=iraw; enchg_result.vraw=vraw;
     printk("[U6_EN_CHG_TEST] SET_READBACK=%u CE_HIGH=%u BEFORE=%02x AFTER=%02x RC=%d CLEAR_RC=%d ADC_RESTORE=%d\n",
         (unsigned)readback_ok,(unsigned)charge_disabled_pin(),(unsigned)original,(unsigned)off,rc,cleanup,restore);
     nrf54lm20a_usb_debug_printf("[U6_EN_CHG_TEST] SET_READBACK=%u CE_HIGH=%u BEFORE=%02x AFTER=%02x RC=%d CLEAR_RC=%d ADC_RESTORE=%d",
@@ -744,6 +798,17 @@ void wireless_power_abort_init(void)
 void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_configured)
 {
     static const char *const names[] = {"UNKNOWN","USB","WIRELESS_USB","BATTERY_REQUEST","OFF_REQUEST"};
+    if(u6_probe_session_update(&enchg_session,mode,
+        usb_configured && wireless_input_vbus_present(),
+        (uint32_t)atomic_get(&adc_usb_removed))){
+        /* A switch requests fresh qualification only, never clears a fault. */
+        if(charge.state==U6_CHARGE_QUALIFY){
+            charge.state=U6_CHARGE_BLOCKED;
+            charge.good_count=0;
+        }
+        printk("[U6_CHARGE_RECHECK] SWITCH SEQ=%u MODE=%s EXTERNAL=%u\n",
+            (unsigned)enchg_session.seq,names[mode],(unsigned)enchg_session.external);
+    }
     if(mode!=WL_USB || !usb_configured || !wireless_input_vbus_present() ||
         atomic_get(&adc_usb_removed)!=fresh_probe.edge) {
         fresh_probe.valid=false;
@@ -784,6 +849,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
     if(mode_changed && mode==WL_USB) gauge_prepared=false;
     last_mode = mode;
     next_poll = now + 2000;
+    enchg_probe_report(now,mode,usb_configured);
     last_source=WL_SOURCE_UNKNOWN;
     if (!device_is_ready(bus) || (!charge_active() && !charge_disabled_pin())) {
         u6_comm_ready=false;
