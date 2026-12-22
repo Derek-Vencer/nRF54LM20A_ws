@@ -47,6 +47,24 @@ int main(void)
     session.attempted=true;
     assert(u6_probe_session_update(&session,WL_USB,true,1));
     assert(session.external && !session.attempted);
+    /* An already qualified charge survives the switch debounce and both
+     * cable-connected modes, but never cable removal or source faults. */
+    assert(u6_charge_hold_source_ok(WL_USB,true,true,0,true));
+    assert(u6_charge_hold_source_ok(WL_UNKNOWN,true,true,0,true));
+    assert(u6_charge_hold_source_ok(WL_WIRELESS_USB,true,true,0,true));
+    assert(!u6_charge_hold_source_ok(WL_WIRELESS_USB,true,false,0,true));
+    assert(!u6_charge_hold_source_ok(WL_WIRELESS_USB,true,true,1,true));
+    assert(!u6_charge_hold_source_ok(WL_USB,false,true,0,true));
+    assert(!u6_charge_hold_source_ok(WL_USB,true,true,0,false));
+    assert(!u6_charge_hold_source_ok(WL_BATTERY_REQUEST,true,true,0,true));
+    assert(!u6_charge_hold_source_ok(WL_OFF_REQUEST,true,true,0,true));
+    struct u6_charge_control held={.state=U6_CHARGE_ACTIVE};
+    assert(u6_charge_step(&held,false,u6_charge_hold_source_ok(WL_UNKNOWN,true,true,0,true))==U6_CHARGE_NONE);
+    assert(u6_charge_step(&held,false,u6_charge_hold_source_ok(WL_WIRELESS_USB,true,true,0,true))==U6_CHARGE_NONE);
+    assert(held.state==U6_CHARGE_ACTIVE);
+    assert(u6_charge_step(&held,false,u6_charge_hold_source_ok(WL_USB,true,false,0,false))==U6_CHARGE_STOP);
+    assert(held.state==U6_CHARGE_LATCHED);
+    assert(u6_charge_step(&held,true,true)==U6_CHARGE_NONE);
     struct u6_charge_control c={0};
     assert(!u6_charge_profile_valid(&u6_pack_profile));
     assert(u6_charge_step(&c,false,false)==U6_CHARGE_NONE);
