@@ -289,6 +289,14 @@ static bool charge_usb_ok(void)
         wireless_input_pg_raw()==0 &&
         atomic_get(&adc_usb_removed)==charge_removed_start;
 }
+/* Start remains USB-mode-only; once safely enabled, the ongoing
+ * charge follows actual USB supply, not the transport selector. */
+static bool charge_hold_usb_ok(enum wl_supply_mode mode,bool usb_configured)
+{
+    return u6_charge_hold_source_ok(mode,usb_configured,
+        wireless_input_vbus_present(),wireless_input_pg_raw(),
+        atomic_get(&adc_usb_removed)==charge_removed_start);
+}
 /* USB-only fresh VBAT + TS conversion. Never change charge protection.
  * Start qualification also needs a recent matching continuous sample. */
 static int64_t next_ts_probe;
@@ -681,8 +689,10 @@ static void charge_diagnostics(int64_t now,enum wl_supply_mode mode,
     int ce_raw=ce_configured?gpio_pin_get_raw(ce.port,ce.pin):-ENODEV;
     bool vbat_ok=adc_ready && (adc_latest.valid&(1u<<U6_VBAT)) &&
         now>=adc_latest.t && now-adc_latest.t<=1500;
-    bool usb=mode==WL_USB && wireless_input_usb_mode() &&
+    bool start_usb=mode==WL_USB && wireless_input_usb_mode() &&
         wireless_input_vbus_present() && wireless_input_pg_raw()==0;
+    bool hold_usb=charge_hold_usb_ok(mode,usb_configured);
+    bool usb=charge_active()?hold_usb:start_usb;
     unsigned block=u6_charge_blockers(usb,vbat_ok,adc_latest.values[U6_VBAT],
         !rc,limits_ok,limits.vreg_mv,ce_raw,c1,ntc[0],st0,fault);
     nrf54lm20a_usb_debug_printf("[U6_CHARGE] CE_RAW=%d EN_CHG=%u CHG_STAT=%u %s rc=%d",
@@ -714,12 +724,12 @@ static void charge_diagnostics(int64_t now,enum wl_supply_mode mode,
     bool active_ok=common && ce_raw==0 && (c1&0x20u) &&
         u6_charge_profile_limits(p,&limits) &&
         (adc_latest.valid&(1u<<U6_IBAT)) &&
-        charge_usb_ok();
+        hold_usb;
     bool fresh_ok=fresh_probe.valid && now>=fresh_probe.t &&
         now-fresh_probe.t<=12000 &&
         atomic_get(&adc_usb_removed)==fresh_probe.edge &&
         u6_pack_fresh_agrees(true,fresh_probe.mv,vbat_ok,adc_latest.values[U6_VBAT]);
-    bool eligible=common && fresh_ok && ce_raw==1 && !(c1&0x7fu);
+    bool eligible=common && start_usb && fresh_ok && ce_raw==1 && !(c1&0x7fu);
     int pg_raw=wireless_input_pg_raw(), stat_raw=wireless_input_chg_sense_raw(),
         int_raw=wireless_input_vbat_int_raw();
     printk("[U6_CHARGE_PINS] CE=%d PG=%d STAT=%d INT=%d EN_CHG=%u\n",
@@ -736,6 +746,12 @@ static void charge_diagnostics(int64_t now,enum wl_supply_mode mode,
     enum u6_charge_action action=u6_charge_step(&charge,eligible,active_ok);
     if(action==U6_CHARGE_STOP)charge_stop();
     else if(action==U6_CHARGE_START)charge_start(c1);
+    printk("[U6_CHARGE_HOLD] MODE=%u START_USB=%u HOLD_USB=%u APPROVED=%u ACTIVE=%u LATCHED=%u\n",
+        (unsigned)mode,(unsigned)start_usb,(unsigned)hold_usb,(unsigned)approved,
+        (unsigned)charge_active(),(unsigned)(charge.state==U6_CHARGE_LATCHED));
+    nrf54lm20a_usb_debug_printf("[U6_CHARGE_HOLD] MODE=%u START_USB=%u HOLD_USB=%u APPROVED=%u ACTIVE=%u LATCHED=%u",
+        (unsigned)mode,(unsigned)start_usb,(unsigned)hold_usb,(unsigned)approved,
+        (unsigned)charge_active(),(unsigned)(charge.state==U6_CHARGE_LATCHED));
     if(approved)block&=~U6_BLOCK_PACK_UNVERIFIED;
     if(was_active && ce_raw==0 && (c1&0x20u))block&=~U6_BLOCK_CE;
     nrf54lm20a_usb_debug_printf("[U6_CHARGE_CONDITIONS] PROFILE=%u PROTECTION=%u VOLTAGE=%u INPUT=%u",
@@ -814,9 +830,12 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
         fresh_probe.valid=false;
         next_ts_probe=0;
     }
-    if(charge_active() && (mode!=WL_USB || !usb_configured || !charge_usb_ok() ||
+    if(charge_active() && (!charge_hold_usb_ok(mode,usb_configured) ||
         !ce_configured || gpio_pin_get_raw(ce.port,ce.pin)!=0 ||
-        !device_is_ready(bus) || hold_safety_latched))charge_stop();
+        !device_is_ready(bus) || hold_safety_latched)){
+        printk("[U6_CHARGE_HOLD] STOP physical USB/session/CE/safety check failed\n");
+        charge_stop();
+    }
     if (!charge_active() && !charge_disabled_pin() && !hold_safety_latched) {
         hold_safety_latched=true;
         printk("[BATTERY_POWER] HOLD_SAFETY_LATCH CE_NOT_HIGH\n");
