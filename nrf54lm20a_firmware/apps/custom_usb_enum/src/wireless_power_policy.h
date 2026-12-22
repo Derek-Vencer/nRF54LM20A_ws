@@ -17,14 +17,20 @@ static inline enum wl_supply_mode wl_mode(uint8_t stable, uint8_t stable_valid, 
 }
 /* TI SLUSEG2D REG16, REG18. Never initiate ship/reset/shutdown or OTG.
  * REG16: clear FORCE_IBATDIS, EN_CHG, EN_HIZ, FORCE_PMID_DIS and WD_RST;
- * preserve auto battery OVP discharge and watchdog configuration.
+ * disable watchdog while charging remains inhibited; preserve auto battery OVP discharge.
  * REG18: clear EN_OTG, BATFET_CTRL_WVBUS and BATFET_CTRL. */
-static inline uint8_t wl_ctrl1_inhibit(uint8_t v) { return (uint8_t)(v & ~0x7cu); }
+static inline uint8_t wl_ctrl1_inhibit(uint8_t v) { return (uint8_t)(v & ~0x7fu); }
 static inline uint8_t wl_ctrl3_normal(uint8_t v) { return (uint8_t)(v & ~0x4bu); }
 static inline bool wl_id_ok(uint8_t v) { return (v & 0xf8u) == 0 && (v & 7u) != 0; }
 static inline bool wl_can_write(enum wl_supply_mode mode, bool ce_high, bool vbus_now)
 {
-    return ce_high && vbus_now && (mode == WL_USB || mode == WL_WIRELESS_USB);
+    return ce_high && vbus_now && mode == WL_USB;
+}
+/* BQ27427 TRM 5.1: only query subcommands (no configuration mutations). */
+static inline bool wl_gauge_query_allowed(uint16_t cmd)
+{
+    return cmd==0x0000u || cmd==0x0001u || cmd==0x0002u ||
+           cmd==0x0004u || cmd==0x0008u;
 }
 /* Maintain the latch through VBUS debounce; switch-off or invalid switch
  * releases immediately. Never arm solely from a cable/USB event. */
@@ -34,7 +40,7 @@ static inline bool wl_hold_wanted(bool was_held,bool wireless_switch,bool path_r
 }
 static inline bool wl_path_normal(uint8_t c1,uint8_t c3,uint8_t fault)
 {
-    return !(c1 & 0x78u) && !(c3 & 0x4bu) && !(fault & 0x78u);
+    return !(c1 & 0x7bu) && !(c3 & 0x4bu) && !(fault & 0x78u);
 }
 /* VBUS_STAT=0 alone is not proof of battery operation (auto detection
  * can be disabled). Require independent VBUS/PG/mode agreement. */
