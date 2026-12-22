@@ -308,6 +308,9 @@ static void usb_msg(struct usbd_context *const ctx, const struct usbd_msg *const
         }
         break;
     case USBD_MSG_VBUS_REMOVED:
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+        wireless_power_usb_removed_notify();
+#endif
 #if NRF54LM20A_RGB_LAB
         atomic_inc(&rgb_vbus_removed);
 #endif
