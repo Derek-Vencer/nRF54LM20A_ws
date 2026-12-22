@@ -1,0 +1,34 @@
+#include <assert.h>
+#include <stdio.h>
+#include "wireless_u6_pack_profile.h"
+int main(void)
+{
+    struct u6_charge_control c={0};
+    assert(!u6_charge_profile_valid(&u6_pack_profile));
+    assert(u6_charge_step(&c,false,false)==U6_CHARGE_NONE);
+    assert(c.state==U6_CHARGE_BLOCKED);
+    /* Synthetic unit-test profile only. Not a product setting. */
+    struct u6_charge_profile p={true,3200,4180,320,4150,80,40,500,{0x3d,0x25,0x3f},6,0x5c};
+    assert(u6_charge_profile_valid(&p));
+    assert(!u6_charge_voltage_ok(&p,888));
+    assert(!u6_charge_voltage_ok(&p,4190));
+    assert(u6_charge_voltage_ok(&p,3700));
+    assert(u6_charge_profile_protection(&p,p.ntc,6,0x5c));
+    assert(!u6_charge_profile_protection(&p,p.ntc,6,0x58));
+    struct u6_charge_limits l={320,4150,500,80,40};
+    assert(u6_charge_profile_limits(&p,&l));
+    l.iindpm_ma=520;assert(!u6_charge_profile_limits(&p,&l));
+    assert(u6_charge_step(&c,true,false)==U6_CHARGE_NONE);
+    assert(u6_charge_step(&c,false,false)==U6_CHARGE_NONE);
+    assert(u6_charge_step(&c,true,false)==U6_CHARGE_NONE);
+    assert(u6_charge_step(&c,true,false)==U6_CHARGE_START);
+    c.state=U6_CHARGE_ACTIVE;
+    assert(u6_charge_step(&c,true,true)==U6_CHARGE_NONE);
+    assert(u6_charge_step(&c,true,false)==U6_CHARGE_STOP);
+    assert(c.state==U6_CHARGE_LATCHED);
+    assert(u6_charge_step(&c,true,true)==U6_CHARGE_NONE);
+    p.timer=0x58;assert(!u6_charge_profile_valid(&p));
+    p.timer=0x5c;p.ntc[0]=0x80;assert(!u6_charge_profile_valid(&p));
+    p.ntc[0]=0x3d;p.min_mv=888;assert(!u6_charge_profile_valid(&p));
+    puts("U6_CHARGE_CONTROL_SELFTEST PASS");
+}
