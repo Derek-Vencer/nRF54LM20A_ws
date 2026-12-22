@@ -289,6 +289,68 @@ static bool charge_usb_ok(void)
         wireless_input_pg_raw()==0 &&
         atomic_get(&adc_usb_removed)==charge_removed_start;
 }
+/* Diagnostic-only TS conversion. Never modify the thermal protection
+ * registers. Keep the normal battery ADC mask when USB is absent. */
+static int64_t next_ts_probe;
+static bool ts_usb_guard(enum wl_supply_mode mode, atomic_val_t edge)
+{
+    return mode==WL_USB && wireless_input_usb_mode() &&
+        wireless_input_vbus_present() && wireless_input_pg_raw()==0 &&
+        charge_disabled_pin() && !charge_active() &&
+        atomic_get(&adc_usb_removed)==edge && u6_comm_ready && u6_path_ready &&
+        !hold_safety_latched;
+}
+static void ts_probe(int64_t now, enum wl_supply_mode mode)
+{
+    atomic_val_t edge=atomic_get(&adc_usb_removed);
+    if (now<next_ts_probe || !adc_ready || now<adc_warm_until ||
+        !ts_usb_guard(mode,edge)) return;
+    next_ts_probe=now+10000;
+    uint8_t status=0,ctrl=0,reg=0x34,data[2]={0};
+    unsigned ratio=0;
+    int rc=rd8(0x1d,&status);
+    if (!rc && (status&0x40u)) rc=-EIO;
+    if (rc) {
+        printk("[U6_TS_ADC] rc=%d valid=0 reason=STALE_STATUS\n",rc);
+        return;
+    }
+    adc_ready=false;
+    rc=adc_write(U6_ADC_CTRL,0,mode);
+    if (!rc && !ts_usb_guard(mode,edge)) rc=-EAGAIN;
+    if (!rc) rc=adc_write(U6_ADC_MASK,0xfbu,mode); /* TS only */
+    if (!rc && !ts_usb_guard(mode,edge)) rc=-EAGAIN;
+    if (!rc) rc=i2c_reg_write_byte(bus,CHARGER,U6_ADC_CTRL,0xc0);
+    bool done=false;
+    for (unsigned i=0;!rc && i<20;++i) {
+        if (!ts_usb_guard(mode,edge)) {rc=-EAGAIN;break;}
+        k_msleep(5);
+        rc=rd8(0x1d,&status);
+        if (!rc) rc=rd8(U6_ADC_CTRL,&ctrl);
+        if (!rc && (status&0x40u) && ctrl==0x40u) {done=true;break;}
+    }
+    if (!rc && !done) rc=-ETIMEDOUT;
+    if (!rc && !ts_usb_guard(mode,edge)) rc=-EAGAIN;
+    if (!rc) rc=i2c_write_read(bus,CHARGER,&reg,1,data,sizeof(data));
+    uint16_t raw=sys_get_le16(data);
+    bool valid=!rc && u6_pack_ts_ratio(raw,&ratio);
+    if (!rc && !valid) rc=-ERANGE;
+    int restore=-EAGAIN;
+    if (ts_usb_guard(mode,edge)) {
+        restore=adc_write(U6_ADC_CTRL,0,mode);
+        if (!restore && ts_usb_guard(mode,edge))
+            restore=adc_write(U6_ADC_MASK,U6_ADC_CHANNELS,mode);
+        else if (!restore) restore=-EAGAIN;
+        if (!restore && ts_usb_guard(mode,edge))
+            restore=adc_write(U6_ADC_CTRL,U6_ADC_CONFIG,mode);
+        else if (!restore) restore=-EAGAIN;
+        adc_ready=restore==0;
+        adc_warm_until=k_uptime_get()+U6_ADC_SETTLE_MS;
+    }
+    printk("[U6_TS_ADC] raw=0x%04x ratio_ppm=%u valid=%u rc=%d restore=%d\n",
+        (unsigned)raw,ratio,(unsigned)valid,rc,restore);
+    nrf54lm20a_usb_debug_printf("[U6_TS_ADC] raw=0x%04x ratio_ppm=%u valid=%u rc=%d restore=%d",
+        (unsigned)raw,ratio,(unsigned)valid,rc,restore);
+}
 static void charge_stop(void)
 {
     charge.state=U6_CHARGE_LATCHED;
@@ -435,6 +497,14 @@ static void charge_diagnostics(int64_t now,enum wl_supply_mode mode,
     nrf54lm20a_usb_debug_printf("[U6_NTC] 1A=%02x 1B=%02x 1C=%02x TS_IGNORE=%u TS=%s rc=%d",
         (unsigned)ntc[0],(unsigned)ntc[1],(unsigned)ntc[2],!!(ntc[0]&0x80u),wl_ts_name(fault),rc);
     const struct u6_charge_profile *p=&u6_pack_profile;
+    bool spec_voltage=vbat_ok && u6_pack_voltage_diagnostic_ok(adc_latest.values[U6_VBAT]);
+    nrf54lm20a_usb_debug_printf("[U6_PACK] FT5936E2P SPEC=1 CAP=%u STANDARD=%u/%u TERM=%u",
+        U6_PACK_CAPACITY_MAH,U6_PACK_STANDARD_MV,U6_PACK_STANDARD_MA,U6_PACK_TERMINATION_MA);
+    printk("[U6_PACK] VBAT=%d valid=%u NORMAL_VOLTAGE=%u BOARD_APPROVED=%u NTC=%s\n",
+        adc_latest.values[U6_VBAT],(unsigned)vbat_ok,(unsigned)spec_voltage,
+        (unsigned)p->approved,wl_ts_name(fault));
+    nrf54lm20a_usb_debug_printf("[U6_PACK_GATE] NORMAL_VOLTAGE=%u BOARD_APPROVED=%u",
+        (unsigned)spec_voltage,(unsigned)p->approved);
     bool approved=u6_charge_profile_valid(p);
     bool protections=approved && !rc &&
         u6_charge_profile_protection(p,ntc,chg0,timer);
@@ -627,6 +697,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
     if(charge_active() && hold_safety_latched)charge_stop();
     adc_configure(mode);
     charge_diagnostics(now,mode,ctrl1,st0,st1,fault,!rc && !hold_safety_latched,usb_configured);
+    if (!rc && usb_configured) ts_probe(now,mode);
     /* USB preflight is independent of U6 readiness: diagnose both devices
      * while external power is still available. Never defer Control writes
      * to Wireless mode, and never guess a pack configuration. */
