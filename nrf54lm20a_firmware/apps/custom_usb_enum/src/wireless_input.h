@@ -10,6 +10,8 @@ bool wireless_input_usb_mode(void);
 bool wireless_input_wireless_switch(void);
 /* Raw PG level (active low); negative if unavailable. */
 int wireless_input_pg_raw(void);
+int wireless_input_chg_sense_raw(void);
+int wireless_input_vbat_int_raw(void);
 /* Raw GPOUT/ALARM input, never driven. */
 int wireless_input_alarm_raw(void);
 #endif
