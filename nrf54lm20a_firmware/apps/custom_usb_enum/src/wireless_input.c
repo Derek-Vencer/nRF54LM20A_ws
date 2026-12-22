@@ -178,3 +178,13 @@ int wireless_input_alarm_raw(void)
 {
     return (configured & B(ALARM)) ? gpio_pin_get_raw(pins[ALARM].port,pins[ALARM].pin) : -1;
 }
+
+/* Live raw reads only: STAT and INT are open-drain inputs, never driven. */
+int wireless_input_chg_sense_raw(void)
+{
+    return (configured & B(CHG_SENSE)) ? gpio_pin_get_raw(pins[CHG_SENSE].port,pins[CHG_SENSE].pin) : -1;
+}
+int wireless_input_vbat_int_raw(void)
+{
+    return (configured & B(VBAT_INT)) ? gpio_pin_get_raw(pins[VBAT_INT].port,pins[VBAT_INT].pin) : -1;
+}
