@@ -1,5 +1,5 @@
 /* Signed JP_WIRELESS battery-path lab. TI SLUSEG2D / SLUUCD5B.
- * PWR_CTRL hold is qualified by physical switch and U6 readback.
+ * PWR_CTRL is asserted during early MCU initialization, independently of transport.
  * No charge voltage/current, NTC, QON, boost, LCD or radio writes. */
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
@@ -22,7 +22,9 @@ static const struct device *const bus = DEVICE_DT_GET(DT_NODELABEL(battery_bus))
 static const struct gpio_dt_spec ce = GPIO_DT_SPEC_GET(DT_NODELABEL(wireless_bsp), chg_en_gpios);
 static const struct gpio_dt_spec hold = GPIO_DT_SPEC_GET(DT_NODELABEL(wireless_bsp), pwr_ctrl_gpios);
 static bool ce_configured, hold_configured, hold_active;
-static int64_t next_alive, usb_path_verified_at;
+static int64_t next_alive;
+static struct wl_hold_policy hold_policy;
+static bool hold_safety_latched, u6_comm_ready, u6_path_ready;
 static bool usb_path_prepared, gauge_prepared;
 static const struct gpio_dt_spec sda = GPIO_DT_SPEC_GET(DT_NODELABEL(battery_bus), sda_gpios);
 static const struct gpio_dt_spec scl = GPIO_DT_SPEC_GET(DT_NODELABEL(battery_bus), scl_gpios);
@@ -144,12 +146,10 @@ static int update_ctrl(uint8_t reg, uint8_t prev, uint8_t wanted, uint8_t *actua
     uint8_t mask = reg == CTRL1 ? 0x7bu : 0x4bu; /* WD_RST self-clears */
     return (*actual & mask) == (wanted & mask) ? 0 : -EIO;
 }
-/* Called even while VBUS sampling is unsettled, so unplug cannot drop
- * the hold and switching out of Wireless promptly releases it. */
-static void service_hold(bool path_ready)
+/* Only power policy owns this GPIO; transport transitions do not. */
+static void service_hold(bool want)
 {
     if(!hold_configured)return;
-    bool want=wl_hold_wanted(hold_active,wireless_input_wireless_switch(),path_ready);
     if(want==hold_active)return;
     int rc=gpio_pin_set_dt(&hold,want?1:0);
     int readback=rc?rc:gpio_pin_get_raw(hold.port,hold.pin);
@@ -169,7 +169,6 @@ static void service_hold(bool path_ready)
 }
 void wireless_power_init(void)
 {
-    reset_diagnostics();
     /* Active-low CE: inactive high with input buffer enabled for readback.
      * External pull-up keeps CE high during MCU reset. */
     int rc = gpio_is_ready_dt(&ce) ?
@@ -180,33 +179,57 @@ void wireless_power_init(void)
     rc=gpio_is_ready_dt(&hold)?
         gpio_pin_configure_dt(&hold,GPIO_OUTPUT_INACTIVE|GPIO_INPUT):-ENODEV;
     hold_configured=rc==0;
-    printk("[POWER_HOLD] INIT rc=%d pin=%d (inactive)\n",rc,
-        hold_configured?gpio_pin_get_raw(hold.port,hold.pin):-1);
+    printk("[BATTERY_POWER] EARLY_INIT ce=%u i2c=%u hold_gpio_rc=%d\n",
+        (unsigned)charge_disabled_pin(),(unsigned)device_is_ready(bus),rc);
+    /* Do not wait for the USB stack, filtered mode, or U8 query. */
+    hold_safety_latched=!charge_disabled_pin();
+    service_hold(!hold_safety_latched && device_is_ready(bus));
+    printk("[BATTERY_POWER] EARLY_INIT HOLD=%u source=UNVERIFIED\n",(unsigned)hold_active);
+    reset_diagnostics();
+}
+void wireless_power_abort_init(void)
+{
+    hold_safety_latched=true;
+    service_hold(false);
+    if (hold_active && hold_configured) {
+        int rc=gpio_pin_configure_dt(&hold,GPIO_INPUT);
+        printk("[POWER_HOLD] ABORT_DISCONNECT rc=%d\n",rc);
+        if (!rc) hold_configured=false;
+    }
 }
 void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_configured)
 {
     static const char *const names[] = {"UNKNOWN","USB","WIRELESS_USB","BATTERY_REQUEST","OFF_REQUEST"};
-    /* Use a recent USB-mode path verification immediately at switch entry,
-     * before the next I2C poll and before keyboard/RGB quiesce. */
-    if (!charge_disabled_pin() || mode==WL_OFF_REQUEST ||
-        now-usb_path_verified_at>2500) usb_path_prepared=false;
-    service_hold(usb_path_prepared);
+    if (!charge_disabled_pin() && !hold_safety_latched) {
+        hold_safety_latched=true;
+        printk("[BATTERY_POWER] HOLD_SAFETY_LATCH CE_NOT_HIGH\n");
+    }
+    bool was_pending=hold_policy.off_pending;
+    bool want=wl_hold_wanted(&hold_policy,mode,now,
+        !hold_safety_latched && device_is_ready(bus));
+    if (!was_pending && hold_policy.off_pending)
+        printk("[POWER_HOLD] OFF_PENDING delay_ms=%u\n",
+            hold_policy.usb_seen&&!hold_policy.battery_seen ?
+            WL_OFF_DIAG_MS : WL_OFF_CONFIRMED_MS);
+    service_hold(want);
     if (!wireless_input_usb_mode()) diag_usb_seen=false;
     if(now>=next_alive){
         next_alive=now+1000;
-        printk("[BATTERY_ALIVE] t=%ums mode=%s usb_cfg=%u hold=%u source=%s u6_usb_ready=%u u8_usb_ready=%u\n",
+        printk("[BATTERY_ALIVE] t=%ums mode=%s usb_cfg=%u hold=%u source=%s u6_usb_ready=%u u8_usb_ready=%u u6_comm=%u u6_path=%u safety_latch=%u\n",
             (unsigned)now,names[mode],(unsigned)usb_configured,(unsigned)hold_active,
             mode!=last_mode?"UNKNOWN":source_name(last_source),
-            (unsigned)usb_path_prepared,(unsigned)gauge_prepared);
+            (unsigned)usb_path_prepared,(unsigned)gauge_prepared,
+            (unsigned)u6_comm_ready,(unsigned)u6_path_ready,(unsigned)hold_safety_latched);
     }
-    if (mode == WL_UNKNOWN || (now < next_poll && mode == last_mode)) return;
+    if (now < next_poll && mode == last_mode) return;
     bool mode_changed=mode!=last_mode;
     if(mode_changed && mode==WL_USB) gauge_prepared=false;
     last_mode = mode;
     next_poll = now + 2000;
     last_source=WL_SOURCE_UNKNOWN;
     if (!device_is_ready(bus) || !charge_disabled_pin()) {
-        usb_path_prepared=false;
+        u6_comm_ready=false;
+        u6_path_ready=false;
         gauge_prepared=false;
         nrf54lm20a_usb_debug_printf("[WIRELESS_POWER] PATH mode=%s BLOCKED ce=%u i2c=%u",
             names[mode], (unsigned)charge_disabled_pin(), (unsigned)device_is_ready(bus));
@@ -217,9 +240,15 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
     if (!rc && !wl_id_ok(id)) rc = -ENODEV;
     if (!rc) rc = rd8(CTRL1, &ctrl1);
     if (!rc) rc = rd8(CTRL3, &ctrl3);
+    if (!rc) rc = rd8(0x1f, &fault);
+    if (!rc && wl_hold_fault(fault) && !hold_safety_latched) {
+        hold_safety_latched=true;
+        service_hold(false);
+        printk("[BATTERY_POWER] HOLD_SAFETY_LATCH U6_FAULT=0x%02x\n",(unsigned)fault);
+    }
     /* Prepare before USB enumeration; only validated external VBUS and
      * CE-high permit charger writes. Never request ship/reset/OTG. */
-    if (!rc && wireless_input_usb_mode() &&
+    if (!rc && !hold_safety_latched && wireless_input_usb_mode() &&
         wl_can_write(mode, charge_disabled_pin(), wireless_input_vbus_present())) {
         uint8_t wanted=wl_ctrl1_inhibit(ctrl1);
         rc=update_ctrl(CTRL1,ctrl1,wanted,&ctrl1,mode);
@@ -229,7 +258,8 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
     if (!rc) rc = rd8(0x1e, &st1);
     if (!rc) rc = rd8(0x1f, &fault);
     if (rc) {
-        usb_path_prepared=false;
+        u6_comm_ready=false;
+        u6_path_ready=false;
         printk("[U6_INIT] mode=%s rc=%d id=0x%02x ready=0\n",names[mode],rc,(unsigned)id);
         nrf54lm20a_usb_debug_printf("[WIRELESS_POWER] PATH mode=%s U6 rc=%d id=0x%02x no_verified_path",
             names[mode], rc, (unsigned)id);
@@ -240,22 +270,23 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
         bool normal = (ctrl3 & 0x4bu) == 0;
         int pg=wireless_input_pg_raw();
         last_source=wl_source_eval(mode,pg,st1,ctrl3,fault);
-        /* Arm while USB still supplies SYS. Also permit a clean battery-only
-         * cold boot; EN_CHG may be defaulted by watchdog without a cable,
-         * but the physical CE inhibit remains mandatory. */
-        bool external_ready=wl_path_normal(ctrl1,ctrl3,fault)&&
-            last_source==WL_SOURCE_USB&&wireless_input_vbus_present();
+        u6_comm_ready=true;
+        u6_path_ready=wl_path_normal(ctrl1,ctrl3,fault);
+        if (wl_hold_fault(fault) && !hold_safety_latched) {
+            hold_safety_latched=true;
+            service_hold(false);
+            printk("[BATTERY_POWER] HOLD_SAFETY_LATCH U6_FAULT=0x%02x\n",(unsigned)fault);
+        }
+        /* Historical USB preflight is not a live supply measurement and
+         * no longer expires on entering Wireless. */
+        bool external_ready=u6_path_ready && !hold_safety_latched &&
+            last_source==WL_SOURCE_USB && wireless_input_vbus_present();
         if (mode==WL_USB) {
-            usb_path_prepared=external_ready;
-            usb_path_verified_at=now;
+            if (external_ready) usb_path_prepared=true;
             printk("[U6_INIT] mode=USB C1=0x%02x C3=0x%02x watchdog_cfg=%u ready=%u\n",
                 (unsigned)ctrl1,(unsigned)ctrl3,(unsigned)(ctrl1&3u),(unsigned)external_ready);
-        } else if (!external_ready) {
-            usb_path_prepared=false;
         }
-        bool ready=mode==WL_USB || mode==WL_WIRELESS_USB ? external_ready :
-            (mode==WL_BATTERY_REQUEST&&last_source==WL_SOURCE_BATTERY_CANDIDATE&&!(ctrl1&0x58u));
-        service_hold(ready);
+        bool ready=u6_path_ready && !hold_safety_latched;
         if(last_source!=WL_SOURCE_UNKNOWN&&last_source!=previous_source){
             printk("[POWER_PATH] transition=%s->%s t=%ums\n",source_name(previous_source),source_name(last_source),(unsigned)now);
             previous_source=last_source;
@@ -270,6 +301,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
     /* USB preflight is independent of U6 readiness: diagnose both devices
      * while external power is still available. Never defer Control writes
      * to Wireless mode, and never guess a pack configuration. */
+    if (mode==WL_UNKNOWN || mode==WL_OFF_REQUEST || hold_safety_latched) return;
     const bool usb_mode=mode==WL_USB && wireless_input_usb_mode();
     if (usb_mode && (!diag_usb_seen || (!gauge_prepared && now>=next_diag))) {
         gauge_diagnostics();
@@ -282,6 +314,8 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
             printk("[U8_INIT] USB_READY=0 rc=%d SDA=%d SCL=%d\n",grc,
                 gpio_pin_get_raw(sda.port,sda.pin),gpio_pin_get_raw(scl.port,scl.pin));
             nrf54lm20a_usb_debug_printf("[U8_INIT] USB_READY=0 rc=%d MODEL_WRITE=BLOCKED_UNAPPROVED",grc);
+            printk("[BATTERY_INIT] mode=%s U6_USB_READY=%u U8_USB_READY=0 U6_COMM=%u U6_PATH=%u HOLD=%u MODEL_WRITE=BLOCKED_UNAPPROVED\n",
+                names[mode],(unsigned)usb_path_prepared,(unsigned)u6_comm_ready,(unsigned)u6_path_ready,(unsigned)hold_active);
             return; /* retry next 2-second service pass */
         }
     }
@@ -315,6 +349,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
         nrf54lm20a_usb_debug_printf("[WIRELESS_POWER] U8 mV=%u mA=%d SOC_RAW=%u FLAGS=0x%04x gauge_model=UNVERIFIED",
             (unsigned)values[0],(int)(int16_t)values[2],(unsigned)values[3],(unsigned)values[1]);
     }
-    printk("[BATTERY_INIT] mode=%s U6_USB_READY=%u U8_USB_READY=%u MODEL_WRITE=BLOCKED_UNAPPROVED\n",
-        names[mode],(unsigned)usb_path_prepared,(unsigned)gauge_prepared);
+    printk("[BATTERY_INIT] mode=%s U6_USB_READY=%u U8_USB_READY=%u U6_COMM=%u U6_PATH=%u HOLD=%u MODEL_WRITE=BLOCKED_UNAPPROVED\n",
+        names[mode],(unsigned)usb_path_prepared,(unsigned)gauge_prepared,
+        (unsigned)u6_comm_ready,(unsigned)u6_path_ready,(unsigned)hold_active);
 }
