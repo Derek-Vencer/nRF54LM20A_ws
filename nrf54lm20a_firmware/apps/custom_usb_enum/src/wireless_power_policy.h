@@ -32,12 +32,42 @@ static inline bool wl_gauge_query_allowed(uint16_t cmd)
     return cmd==0x0000u || cmd==0x0001u || cmd==0x0002u ||
            cmd==0x0004u || cmd==0x0008u;
 }
-/* Maintain the latch through VBUS debounce; switch-off or invalid switch
- * releases immediately. Never arm solely from a cable/USB event. */
-static inline bool wl_hold_wanted(bool was_held,bool wireless_switch,bool path_ready)
+/* Signed bench firmware: keep the supply through USB removal and switch
+ * uncertainty. A confirmed battery-only Wireless->USB/off request gets
+ * a short debounce; an ambiguous unplug from USB gets a bounded 65 s
+ * diagnostic window. A real protection fault overrides both. */
+#define WL_OFF_DIAG_MS 65000
+#define WL_OFF_CONFIRMED_MS 1000
+struct wl_hold_policy {
+    bool usb_seen, battery_seen, off_pending, off_latched;
+    int64_t off_since;
+};
+static inline bool wl_hold_wanted(struct wl_hold_policy *p,
+    enum wl_supply_mode mode, int64_t now, bool safety_ok)
 {
-    return wireless_switch && (was_held || path_ready);
+    if (!safety_ok) return false;
+    if (mode==WL_USB || mode==WL_WIRELESS_USB) {
+        p->usb_seen=true;
+        p->battery_seen=false;
+    } else if (mode==WL_BATTERY_REQUEST) {
+        p->battery_seen=true;
+    }
+    if (mode!=WL_OFF_REQUEST) {
+        p->off_pending=false;
+        if (mode!=WL_UNKNOWN) p->off_latched=false;
+        return !p->off_latched;
+    }
+    if (p->off_latched) return false;
+    if (!p->off_pending) {
+        p->off_pending=true;
+        p->off_since=now;
+    }
+    int64_t limit=p->usb_seen&&!p->battery_seen ?
+        WL_OFF_DIAG_MS : WL_OFF_CONFIRMED_MS;
+    if (now-p->off_since >= limit) p->off_latched=true;
+    return !p->off_latched;
 }
+static inline bool wl_hold_fault(uint8_t fault) { return (fault & 0x78u)!=0; }
 static inline bool wl_path_normal(uint8_t c1,uint8_t c3,uint8_t fault)
 {
     return !(c1 & 0x7bu) && !(c3 & 0x4bu) && !(fault & 0x78u);
