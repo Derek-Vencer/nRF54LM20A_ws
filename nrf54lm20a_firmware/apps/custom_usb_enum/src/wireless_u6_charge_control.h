@@ -70,6 +70,23 @@ static inline bool u6_probe_session_update(struct u6_probe_session *s,
     ++s->seq;
     return true;
 }
+/* Start/ADC preparation is allowed in either stable cable-connected
+ * transport mode, never on battery or during selector debounce. */
+static inline bool u6_external_mode_ok(enum wl_supply_mode mode,bool vbus_now,int pg)
+{
+    return vbus_now && pg==0 && (mode==WL_USB || mode==WL_WIRELESS_USB);
+}
+static inline bool u6_charge_start_source_ok(enum wl_supply_mode mode,
+    bool usb_configured,bool vbus_now,int pg,bool same_usb_session)
+{
+    return usb_configured && same_usb_session && u6_external_mode_ok(mode,vbus_now,pg);
+}
+/* Only confirmed cable removal with successful CE/EN_CHG teardown and
+ * no fault can re-arm an existing active charge; never clear a fault latch. */
+static inline bool u6_clean_remove_ok(bool removed,bool ce_ok,bool clear_ok,bool fault_free)
+{
+    return removed && ce_ok && clear_ok && fault_free;
+}
 /* Holding an already qualified charge is independent of the transport
  * switch. UNKNOWN is the debounce interval and is allowed only with
  * independently verified live USB, PG, port configuration and no edge. */
