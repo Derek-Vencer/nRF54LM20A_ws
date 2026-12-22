@@ -70,6 +70,15 @@ static inline bool u6_probe_session_update(struct u6_probe_session *s,
     ++s->seq;
     return true;
 }
+/* Holding an already qualified charge is independent of the transport
+ * switch. UNKNOWN is the debounce interval and is allowed only with
+ * independently verified live USB, PG, port configuration and no edge. */
+static inline bool u6_charge_hold_source_ok(enum wl_supply_mode mode,
+    bool usb_configured,bool vbus_now,int pg,bool same_usb_session)
+{
+    return usb_configured && vbus_now && pg==0 && same_usb_session &&
+        (mode==WL_USB || mode==WL_WIRELESS_USB || mode==WL_UNKNOWN);
+}
 enum u6_charge_control_state { U6_CHARGE_BLOCKED, U6_CHARGE_QUALIFY,
     U6_CHARGE_ACTIVE, U6_CHARGE_LATCHED };
 struct u6_charge_control {
