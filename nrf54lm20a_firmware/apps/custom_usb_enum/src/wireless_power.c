@@ -15,6 +15,7 @@
 #include "wireless_power.h"
 #include "wireless_power_diag.h"
 #include "wireless_u6_adc.h"
+#include "wireless_u6_charge_diag.h"
 #include "debug_hid.h"
 #define CHARGER 0x6b
 #define GAUGE 0x55
@@ -157,8 +158,9 @@ struct adc_sample {
     int64_t t;
     int values[U6_ADC_COUNT];
     uint8_t read, valid;
+    uint16_t raw[U6_ADC_COUNT];
 };
-static struct adc_sample adc_pre;
+static struct adc_sample adc_pre, adc_latest;
 void wireless_power_usb_removed_notify(void)
 {
     atomic_inc(&adc_usb_removed);
@@ -240,7 +242,8 @@ static void adc_service(int64_t now, const char *mode)
                 int r=i2c_write_read(bus,CHARGER,&reg,1,data,sizeof(data));
                 if (r) { if (!rc) rc=r; continue; }
                 sample.read|=(uint8_t)(1u<<i);
-                if (u6_adc_decode((enum u6_adc_channel)i,sys_get_le16(data),&sample.values[i]) &&
+                sample.raw[i]=sys_get_le16(data);
+                if (u6_adc_decode((enum u6_adc_channel)i,sample.raw[i],&sample.values[i]) &&
                     !(i==U6_IBAT && ibat_inhibited)) sample.valid|=(uint8_t)(1u<<i);
             }
         }
@@ -251,6 +254,19 @@ static void adc_service(int64_t now, const char *mode)
     nrf54lm20a_usb_debug_printf("[U6_ADC] t=%ums IBAT=%d IBUS=%d mA read=0x%02x rc=%d IBAT_INHIBITED=%u",
         (unsigned)now,sample.values[U6_IBAT],sample.values[U6_IBUS],
         (unsigned)sample.read,rc,(unsigned)ibat_inhibited);
+    adc_latest=sample;
+    nrf54lm20a_usb_debug_printf("[U6_ADC_RAW] t=%ums VBAT30=%04x VSYS32=%04x VBUS2C=%04x PMID2E=%04x",
+        (unsigned)now,(unsigned)sample.raw[U6_VBAT],(unsigned)sample.raw[U6_VSYS],
+        (unsigned)sample.raw[U6_VBUS],(unsigned)sample.raw[U6_VPMID]);
+    nrf54lm20a_usb_debug_printf("[U6_ADC_RAW] t=%ums IBAT2A=%04x IBUS28=%04x PMID=%d mV",
+        (unsigned)now,(unsigned)sample.raw[U6_IBAT],(unsigned)sample.raw[U6_IBUS],
+        sample.values[U6_VPMID]);
+    if (sample.valid & (1u<<U6_VBAT)) {
+        int mv=sample.values[U6_VBAT];
+        nrf54lm20a_usb_debug_printf("[U6_BAT_CHECK] VBAT=%d mV state=%s FRESHNESS=UNPROVEN",
+            mv,mv<U6_BAT_DIAG_LOW_MV?"BELOW_IC_START_RANGE":
+            mv>U6_BAT_REPORTED_MAX_MV?"ABOVE_REPORTED_PACK_MAX":"WITHIN_DIAG_WINDOW");
+    }
     /* Continuous mode has no ADC_DONE: valid means decoded, not proven fresh.
      * Cache only a sample bracketed by USB presence and no removal event. */
     if (vbus_before && wireless_input_vbus_present() &&
@@ -258,6 +274,48 @@ static void adc_service(int64_t now, const char *mode)
         adc_pre=sample;
         adc_pre_cached=true;
     }
+}
+/* Read-only charge preflight. The pack's current/recovery/temperature
+ * limits are unverified, so CE remains high and EN_CHG remains zero.
+ * U8 ACK failure cannot block voltage or charge-condition diagnostics. */
+static void charge_diagnostics(int64_t now,enum wl_supply_mode mode,
+    uint8_t c1,uint8_t st0,uint8_t st1,uint8_t fault,bool path_ok)
+{
+    static const uint8_t regs[]={0x02,0x04,0x06,0x10,0x12};
+    uint16_t raw[5]={0};
+    uint8_t ntc[3]={0}, chg0=0, timer=0;
+    int rc=path_ok?0:-EIO;
+    if (!rc) {
+        for (unsigned i=0;i<5;++i) {
+            uint8_t data[2];
+            int r=i2c_write_read(bus,CHARGER,&regs[i],1,data,sizeof(data));
+            if (r) { rc=r; break; }
+            raw[i]=sys_get_le16(data);
+        }
+        for(unsigned i=0;!rc&&i<3;++i) rc=rd8((uint8_t)(0x1a+i),&ntc[i]);
+        if (!rc) rc=rd8(0x14,&chg0);
+        if (!rc) rc=rd8(0x15,&timer);
+    }
+    struct u6_charge_limits limits={0};
+    bool limits_ok=!rc && u6_charge_decode(raw,&limits);
+    int ce_raw=ce_configured?gpio_pin_get_raw(ce.port,ce.pin):-ENODEV;
+    bool vbat_ok=adc_ready && (adc_latest.valid&(1u<<U6_VBAT)) &&
+        now>=adc_latest.t && now-adc_latest.t<=1500;
+    bool usb=mode==WL_USB && wireless_input_usb_mode() &&
+        wireless_input_vbus_present() && wireless_input_pg_raw()==0;
+    unsigned block=u6_charge_blockers(usb,vbat_ok,adc_latest.values[U6_VBAT],
+        !rc,limits_ok,limits.vreg_mv,ce_raw,c1,ntc[0],st0,fault);
+    nrf54lm20a_usb_debug_printf("[U6_CHARGE] CE_RAW=%d EN_CHG=%u CHG_STAT=%u %s rc=%d",
+        ce_raw,!!(c1&0x20u),(unsigned)((st1>>3)&3u),u6_charge_state(st1),rc);
+    nrf54lm20a_usb_debug_printf("[U6_CHARGE_LIMIT] ICHG=%u VREG=%u IINDPM=%u IPRE=%u ITERM=%u valid=%u",
+        limits.ichg_ma,limits.vreg_mv,limits.iindpm_ma,limits.iprechg_ma,limits.iterm_ma,(unsigned)limits_ok);
+    nrf54lm20a_usb_debug_printf("[U6_CHARGE_RAW] 02=%04x 04=%04x 06=%04x 10=%04x 12=%04x 14=%02x 15=%02x",
+        (unsigned)raw[0],(unsigned)raw[1],(unsigned)raw[2],(unsigned)raw[3],(unsigned)raw[4],
+        (unsigned)chg0,(unsigned)timer);
+    nrf54lm20a_usb_debug_printf("[U6_NTC] 1A=%02x 1B=%02x 1C=%02x TS_IGNORE=%u TS=%s rc=%d",
+        (unsigned)ntc[0],(unsigned)ntc[1],(unsigned)ntc[2],!!(ntc[0]&0x80u),wl_ts_name(fault),rc);
+    nrf54lm20a_usb_debug_printf("[U6_CHARGE_GATE] ENABLE=0 BLOCK=0x%03x PACK_LIMITS=UNVERIFIED VBAT_VALID=%u",
+        block,(unsigned)vbat_ok);
 }
 /* Only power policy owns this GPIO; transport transitions do not. */
 static void service_hold(bool want)
@@ -413,6 +471,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
             normal ? "NORMAL" : "NOT_NORMAL", (unsigned)st0, (unsigned)st1, (unsigned)fault);
     }
     adc_configure(mode);
+    charge_diagnostics(now,mode,ctrl1,st0,st1,fault,!rc && !hold_safety_latched);
     /* USB preflight is independent of U6 readiness: diagnose both devices
      * while external power is still available. Never defer Control writes
      * to Wireless mode, and never guess a pack configuration. */
