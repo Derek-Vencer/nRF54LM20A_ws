@@ -17,6 +17,7 @@
 #include "wireless_u6_adc.h"
 #include "wireless_u6_charge_diag.h"
 #include "wireless_u6_pack_profile.h"
+#include "wireless_battery_verify.h"
 #include "debug_hid.h"
 #define CHARGER 0x6b
 #define GAUGE 0x55
@@ -156,6 +157,8 @@ static bool adc_ready, adc_pre_cached;
 static int64_t adc_next, adc_warm_until, adc_post_due;
 static atomic_t adc_usb_removed;
 static atomic_val_t adc_removed_seen;
+static bool unplug_observed;
+static int64_t unplug_at;
 struct adc_sample {
     int64_t t;
     int values[U6_ADC_COUNT];
@@ -207,6 +210,12 @@ static void adc_service(int64_t now, const char *mode)
     bool edge=removed!=adc_removed_seen;
     if (edge) {
         adc_removed_seen=removed;
+        unplug_observed=true;
+        unplug_at=now;
+        printk("[BATTERY_UNPLUG] EDGE seq=%u t=%ums PRE_VALID=0x%02x VBAT=%d VSYS=%d VBUS=%d\n",
+            (unsigned)removed,(unsigned)now,adc_pre_cached?(unsigned)adc_pre.valid:0u,
+            adc_pre_cached?adc_pre.values[U6_VBAT]:0,adc_pre_cached?adc_pre.values[U6_VSYS]:0,
+            adc_pre_cached?adc_pre.values[U6_VBUS]:0);
         adc_post_due=now+U6_ADC_SETTLE_MS;
         nrf54lm20a_usb_debug_printf("[U6_ADC_EDGE] VBUS_REMOVED seq=%u t=%ums",
             (unsigned)removed,(unsigned)now);
@@ -259,6 +268,12 @@ static void adc_service(int64_t now, const char *mode)
         (unsigned)now,sample.values[U6_IBAT],sample.values[U6_IBUS],
         (unsigned)sample.read,rc,(unsigned)ibat_inhibited);
     adc_latest=sample;
+    printk("[BATTERY_ADC_RTT] t=%ums phase=%s mode=%s VBAT=%d VSYS=%d VBUS=%d valid=0x%02x rc=%d\n",
+        (unsigned)now,phase,mode,sample.values[U6_VBAT],sample.values[U6_VSYS],
+        sample.values[U6_VBUS],(unsigned)sample.valid,rc);
+    printk("[BATTERY_CURRENT_RTT] IBAT=%d IBUS=%d IBAT_VALID=%u ACTIVE=%u ADC_FRESHNESS=UNPROVEN\n",
+        sample.values[U6_IBAT],sample.values[U6_IBUS],!!(sample.valid&(1u<<U6_IBAT)),
+        (unsigned)charge_active());
     nrf54lm20a_usb_debug_printf("[U6_IBAT] mA=%d valid=%u charging_enabled=%u freshness=UNPROVEN",
         sample.values[U6_IBAT],!!(sample.valid&(1u<<U6_IBAT)),(unsigned)charge_active());
     nrf54lm20a_usb_debug_printf("[U6_ADC_RAW] t=%ums VBAT30=%04x VSYS32=%04x VBUS2C=%04x PMID2E=%04x",
@@ -662,6 +677,7 @@ static void charge_start(uint8_t c1)
         }else if(!rc)rc=-EAGAIN;
     }
     if(rc)charge_stop();else charge.state=U6_CHARGE_ACTIVE;
+    printk("[U6_CHARGE_START] rc=%d fresh_vbat=%d enabled=%u\n",rc,mv,(unsigned)charge_active());
     nrf54lm20a_usb_debug_printf("[U6_CHARGE_START] rc=%d fresh_vbat=%d enabled=%u",
         rc,mv,(unsigned)charge_active());
 }
@@ -714,6 +730,17 @@ static void charge_diagnostics(int64_t now,enum wl_supply_mode mode,
     nrf54lm20a_usb_debug_printf("[U6_PACK_GATE] NORMAL_VOLTAGE=%u BOARD_APPROVED=%u",
         (unsigned)spec_voltage,(unsigned)p->approved);
     bool approved=u6_charge_profile_valid(p);
+    /* Readback audit only. 840 mA is the standard room-temperature
+     * reference, not the maximum at every temperature. */
+    printk("[U6_PROFILE_AUDIT] REG_VALID=%u ICHG=%u STD_MA=%u ABOVE_STD=%u VREG=%u STD_MV=%u ITERM=%u STD_TERM=%u\n",
+        (unsigned)limits_ok,limits.ichg_ma,U6_PACK_STANDARD_MA,
+        (unsigned)(limits_ok && limits.ichg_ma>U6_PACK_STANDARD_MA),
+        limits.vreg_mv,U6_PACK_STANDARD_MV,limits.iterm_ma,U6_PACK_TERMINATION_MA);
+    printk("[U6_PROTECTION_AUDIT] READ_OK=%u TS_IGNORE=%u TS_NORMAL=%u TERM_EN=%u TIMER_EN=%u BOARD_APPROVED=%u\n",
+        (unsigned)!rc,!!(ntc[0]&0x80u),(unsigned)(!rc && !(fault&7u)),
+        !!(chg0&4u),!!(timer&4u),(unsigned)approved);
+    nrf54lm20a_usb_debug_printf("[U6_PROFILE_AUDIT] ICHG=%u STD_MA=%u VREG=%u ITERM=%u BOARD_APPROVED=%u",
+        limits.ichg_ma,U6_PACK_STANDARD_MA,limits.vreg_mv,limits.iterm_ma,(unsigned)approved);
     bool protections=approved && !rc &&
         u6_charge_profile_protection(p,ntc,chg0,timer);
     bool voltage=approved && vbat_ok && u6_charge_voltage_ok(p,adc_latest.values[U6_VBAT]);
@@ -954,14 +981,29 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
     /* USB preflight is independent of U6 readiness: diagnose both devices
      * while external power is still available. Never defer Control writes
      * to Wireless mode, and never guess a pack configuration. */
-    if (mode==WL_UNKNOWN || mode==WL_OFF_REQUEST || hold_safety_latched || charge_active()) return;
+    /* Track survival with RTT even when USB HID is no longer available.
+     * A candidate is not proof of the absence of other bench supplies. */
+    if(wireless_input_vbus_present() && usb_configured)unplug_observed=false;
+    if(unplug_observed){
+        const unsigned mask=(1u<<U6_VBAT)|(1u<<U6_VSYS)|(1u<<U6_VBUS);
+        bool volts_ok=adc_ready && now>=adc_latest.t && now-adc_latest.t<=1500 &&
+            (adc_latest.valid&mask)==mask;
+        bool candidate=wl_battery_candidate(mode,wireless_input_vbus_present(),usb_configured,
+            hold_active && u6_path_ready && !hold_safety_latched,last_source,volts_ok,
+            adc_latest.values[U6_VBAT],adc_latest.values[U6_VSYS],adc_latest.values[U6_VBUS]);
+        printk("[BATTERY_UNPLUG] LIVE elapsed_ms=%u mode=%s source=%s hold=%u VBAT=%d VSYS=%d VBUS=%d ADC_OK=%u CANDIDATE=%u\n",
+            (unsigned)(now-unplug_at),names[mode],source_name(last_source),(unsigned)hold_active,
+            adc_latest.values[U6_VBAT],adc_latest.values[U6_VSYS],adc_latest.values[U6_VBUS],
+            (unsigned)volts_ok,(unsigned)candidate);
+    }
+    if (mode==WL_UNKNOWN || mode==WL_OFF_REQUEST || hold_safety_latched) return;
     const bool usb_mode=mode==WL_USB && wireless_input_usb_mode();
-    if (usb_mode && (!diag_usb_seen || (!gauge_prepared && now>=next_diag))) {
+    if (!charge_active() && usb_mode && (!diag_usb_seen || (!gauge_prepared && now>=next_diag))) {
         gauge_diagnostics();
         diag_usb_seen=true;
         next_diag=now+10000;
     }
-    if (usb_mode && !gauge_prepared) {
+    if (!charge_active() && usb_mode && !gauge_prepared) {
         int grc=gauge_preinit();
         if(grc) {
             printk("[U8_INIT] USB_READY=0 rc=%d SDA=%d SCL=%d\n",grc,
@@ -969,6 +1011,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
             nrf54lm20a_usb_debug_printf("[U8_INIT] USB_READY=0 rc=%d MODEL_WRITE=BLOCKED_UNAPPROVED",grc);
             printk("[BATTERY_INIT] mode=%s U6_USB_READY=%u U8_USB_READY=0 U6_COMM=%u U6_PATH=%u HOLD=%u MODEL_WRITE=BLOCKED_UNAPPROVED\n",
                 names[mode],(unsigned)usb_path_prepared,(unsigned)u6_comm_ready,(unsigned)u6_path_ready,(unsigned)hold_active);
+            printk("[BATTERY_COMPARE] RESULT=0 U8_UNAVAILABLE rc=%d DIAG_ONLY=1\n",grc);
             return; /* retry next 2-second service pass */
         }
     }
@@ -987,13 +1030,22 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
             (unsigned)regs[i],labels[i],grc,grc?0u:(unsigned)values[i],(unsigned)valid);
         if(grc) break; /* avoid repeated traffic to a nonresponding gauge */
     }
-    if (usb_mode) {
+    if (usb_mode && !charge_active()) {
         gauge_prepared=valid==0x0f && wireless_input_usb_mode();
         printk("[U8_INIT] USB_READY=%u valid=0x%02x MODEL_WRITE=BLOCKED_UNAPPROVED\n",
             (unsigned)gauge_prepared,(unsigned)valid);
         nrf54lm20a_usb_debug_printf("[U8_INIT] USB_READY=%u valid=0x%02x MODEL_WRITE=BLOCKED_UNAPPROVED",
             (unsigned)gauge_prepared,(unsigned)valid);
     }
+    bool u6_vvalid=adc_ready && (adc_latest.valid&(1u<<U6_VBAT)) &&
+        now>=adc_latest.t && now-adc_latest.t<=1500;
+    enum wl_battery_compare comparison=wl_battery_compare(u6_vvalid,adc_latest.values[U6_VBAT],
+        !!(valid&1u),(int)values[0]);
+    printk("[BATTERY_COMPARE] U6=%d U8=%u U6_VALID=%u U8_VALID=%u RESULT=%u DELTA_MV=%d DIAG_ONLY=1\n",
+        adc_latest.values[U6_VBAT],(unsigned)values[0],(unsigned)u6_vvalid,!!(valid&1u),
+        (unsigned)comparison,u6_vvalid&&(valid&1u)?adc_latest.values[U6_VBAT]-(int)values[0]:0);
+    nrf54lm20a_usb_debug_printf("[BATTERY_COMPARE] U6=%d U8=%u U6_VALID=%u U8_VALID=%u RESULT=%u",
+        adc_latest.values[U6_VBAT],(unsigned)values[0],(unsigned)u6_vvalid,!!(valid&1u),(unsigned)comparison);
     if (valid==0x0f) {
         printk("[BATTERY] t=%ums mode=%s mV=%u mA=%d SOC_RAW=%u FLAGS=0x%04x BAT_DET=%u ITPOR=%u CFGUP=%u gauge_model=UNVERIFIED\n",
             (unsigned)now,names[mode],(unsigned)values[0],(int)(int16_t)values[2],
