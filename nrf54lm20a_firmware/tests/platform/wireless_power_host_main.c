@@ -19,10 +19,24 @@ int main(void)
         assert((wl_ctrl3_normal(v)&~0x4bu)==(v&~0x4bu));
     }
     assert(wl_id_ok(2) && !wl_id_ok(0) && !wl_id_ok(0x0a) && !wl_id_ok(0xff));
-    assert(wl_hold_wanted(false,true,true));
-    assert(wl_hold_wanted(true,true,false)); /* VBUS transition */
-    assert(!wl_hold_wanted(true,false,true)); /* raw switch release */
-    assert(!wl_hold_wanted(false,true,false));
+    struct wl_hold_policy h={0};
+    assert(wl_hold_wanted(&h,WL_UNKNOWN,0,true)); /* early init */
+    assert(wl_hold_wanted(&h,WL_USB,100,true));
+    assert(wl_hold_wanted(&h,WL_WIRELESS_USB,200,true));
+    assert(wl_hold_wanted(&h,WL_UNKNOWN,300,true)); /* removal debounce */
+    assert(wl_hold_wanted(&h,WL_OFF_REQUEST,400,true)); /* ambiguous SW=H */
+    assert(wl_hold_wanted(&h,WL_OFF_REQUEST,60400,true));
+    assert(!wl_hold_wanted(&h,WL_OFF_REQUEST,65400,true));
+    assert(!wl_hold_wanted(&h,WL_UNKNOWN,65401,true)); /* do not rearm on bounce */
+    assert(wl_hold_wanted(&h,WL_USB,66000,true)); /* reconnect */
+    assert(wl_hold_wanted(&h,WL_BATTERY_REQUEST,67000,true));
+    assert(wl_hold_wanted(&h,WL_OFF_REQUEST,68000,true));
+    assert(wl_hold_wanted(&h,WL_UNKNOWN,68500,true)); /* glitch */
+    assert(wl_hold_wanted(&h,WL_OFF_REQUEST,69000,true));
+    assert(!wl_hold_wanted(&h,WL_OFF_REQUEST,70000,true)); /* deliberate off */
+    assert(!wl_hold_wanted(&h,WL_USB,70001,false)); /* safety override */
+    assert(!wl_hold_fault(0x05) && wl_hold_fault(0x40) && wl_hold_fault(0x20)
+        && wl_hold_fault(0x10) && wl_hold_fault(0x08));
     assert(wl_path_normal(0x80,0x04,0));
     assert(!wl_path_normal(0x81,0x04,0));
     assert(!wl_path_normal(0xa1,0x04,0));
