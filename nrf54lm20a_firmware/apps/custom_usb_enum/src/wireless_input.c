@@ -173,3 +173,8 @@ int wireless_input_pg_raw(void)
 {
     return (configured & B(PG)) ? gpio_pin_get_raw(pins[PG].port,pins[PG].pin) : -1;
 }
+
+int wireless_input_alarm_raw(void)
+{
+    return (configured & B(ALARM)) ? gpio_pin_get_raw(pins[ALARM].port,pins[ALARM].pin) : -1;
+}
