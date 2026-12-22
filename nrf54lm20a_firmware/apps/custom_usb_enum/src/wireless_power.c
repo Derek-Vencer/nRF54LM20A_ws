@@ -8,11 +8,13 @@
 #include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/hwinfo.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/printk.h>
 #include <errno.h>
 #include "wireless_input.h"
 #include "wireless_power.h"
 #include "wireless_power_diag.h"
+#include "wireless_u6_adc.h"
 #include "debug_hid.h"
 #define CHARGER 0x6b
 #define GAUGE 0x55
@@ -146,6 +148,117 @@ static int update_ctrl(uint8_t reg, uint8_t prev, uint8_t wanted, uint8_t *actua
     uint8_t mask = reg == CTRL1 ? 0x7bu : 0x4bu; /* WD_RST self-clears */
     return (*actual & mask) == (wanted & mask) ? 0 : -EIO;
 }
+/* ADC diagnostics never change charge policy or depend on U8. */
+static bool adc_ready, adc_pre_cached;
+static int64_t adc_next, adc_warm_until, adc_post_due;
+static atomic_t adc_usb_removed;
+static atomic_val_t adc_removed_seen;
+struct adc_sample {
+    int64_t t;
+    int values[U6_ADC_COUNT];
+    uint8_t read, valid;
+};
+static struct adc_sample adc_pre;
+void wireless_power_usb_removed_notify(void)
+{
+    atomic_inc(&adc_usb_removed);
+}
+static int adc_write(uint8_t reg, uint8_t value, enum wl_supply_mode mode)
+{
+    if (!u6_comm_ready || !u6_path_ready || hold_safety_latched ||
+        !wl_can_write(mode, charge_disabled_pin(), wireless_input_vbus_present()) ||
+        !wireless_input_usb_mode()) return -EAGAIN;
+    int rc=i2c_reg_write_byte(bus,CHARGER,reg,value);
+    uint8_t actual=0;
+    if (!rc) rc=rd8(reg,&actual);
+    if (!rc && actual!=value) rc=-EIO;
+    return rc;
+}
+static void adc_configure(enum wl_supply_mode mode)
+{
+    if (adc_ready || !u6_comm_ready || !u6_path_ready || hold_safety_latched ||
+        !wl_can_write(mode,charge_disabled_pin(),wireless_input_vbus_present()) ||
+        !wireless_input_usb_mode()) return;
+    uint8_t ctrl=0, mask=0;
+    int rc=rd8(U6_ADC_CTRL,&ctrl);
+    if (!rc) rc=rd8(U6_ADC_MASK,&mask);
+    if (!rc && (ctrl!=U6_ADC_CONFIG || mask!=U6_ADC_CHANNELS)) {
+        if (ctrl & 0x80u) rc=adc_write(U6_ADC_CTRL,0,mode);
+        if (!rc) rc=adc_write(U6_ADC_MASK,U6_ADC_CHANNELS,mode);
+        if (!rc) rc=adc_write(U6_ADC_CTRL,U6_ADC_CONFIG,mode);
+    }
+    if (!rc) rc=rd8(U6_ADC_CTRL,&ctrl);
+    if (!rc) rc=rd8(U6_ADC_MASK,&mask);
+    if (!rc && (ctrl!=U6_ADC_CONFIG || mask!=U6_ADC_CHANNELS)) rc=-EIO;
+    adc_ready=rc==0;
+    adc_warm_until=k_uptime_get()+U6_ADC_SETTLE_MS;
+    nrf54lm20a_usb_debug_printf("[U6_ADC_INIT] rc=%d ready=%u CTRL=0x%02x MASK=0x%02x",
+        rc,(unsigned)adc_ready,(unsigned)ctrl,(unsigned)mask);
+}
+static void adc_service(int64_t now, const char *mode)
+{
+    atomic_val_t removed=atomic_get(&adc_usb_removed);
+    bool edge=removed!=adc_removed_seen;
+    if (edge) {
+        adc_removed_seen=removed;
+        adc_post_due=now+U6_ADC_SETTLE_MS;
+        nrf54lm20a_usb_debug_printf("[U6_ADC_EDGE] VBUS_REMOVED seq=%u t=%ums",
+            (unsigned)removed,(unsigned)now);
+        if (adc_pre_cached) {
+            nrf54lm20a_usb_debug_printf("[U6_ADC_EDGE] PRE_CACHED age=%ums VBAT=%d VSYS=%d VBUS=%d valid=0x%02x",
+                (unsigned)(now-adc_pre.t),adc_pre.values[U6_VBAT],
+                adc_pre.values[U6_VSYS],adc_pre.values[U6_VBUS],(unsigned)adc_pre.valid);
+        } else {
+            nrf54lm20a_usb_debug_printf("[U6_ADC_EDGE] PRE_CACHED unavailable");
+        }
+        adc_pre_cached=false;
+    }
+    bool post=adc_post_due && now>=adc_post_due;
+    if (!edge && !post && now<adc_next) return;
+    if (post) adc_post_due=0;
+    if (now>=adc_next) adc_next=now+1000;
+    const char *phase=edge?"EDGE":post?"POST_SETTLE":"PERIODIC";
+    struct adc_sample sample={.t=now};
+    uint8_t ctrl=0, mask=0, c1=0;
+    int rc=-EAGAIN;
+    bool ibat_inhibited=false;
+    bool vbus_before=wireless_input_vbus_present();
+    if (adc_ready && now>=adc_warm_until && !hold_safety_latched &&
+        charge_disabled_pin() && device_is_ready(bus)) {
+        rc=rd8(U6_ADC_CTRL,&ctrl);
+        if (!rc) rc=rd8(U6_ADC_MASK,&mask);
+        if (!rc && (ctrl!=U6_ADC_CONFIG || mask!=U6_ADC_CHANNELS)) {
+            adc_ready=false;
+            rc=-EIO;
+        }
+        if (!rc) rc=rd8(CTRL1,&c1);
+        if (!rc && (c1&0x10u)) rc=-EAGAIN; /* HIZ suspends the ADC. */
+        if (!rc) {
+            ibat_inhibited=!(c1&0x20u); /* EN_CHG=0 resets IBAT reading. */
+            for (unsigned i=0;i<U6_ADC_COUNT;++i) {
+                uint8_t data[2],reg=u6_adc_regs[i];
+                int r=i2c_write_read(bus,CHARGER,&reg,1,data,sizeof(data));
+                if (r) { if (!rc) rc=r; continue; }
+                sample.read|=(uint8_t)(1u<<i);
+                if (u6_adc_decode((enum u6_adc_channel)i,sys_get_le16(data),&sample.values[i]) &&
+                    !(i==U6_IBAT && ibat_inhibited)) sample.valid|=(uint8_t)(1u<<i);
+            }
+        }
+    }
+    nrf54lm20a_usb_debug_printf("[U6_ADC] t=%ums %s %s VBAT=%d VSYS=%d VBUS=%d mV valid=0x%02x",
+        (unsigned)now,phase,mode,sample.values[U6_VBAT],sample.values[U6_VSYS],
+        sample.values[U6_VBUS],(unsigned)sample.valid);
+    nrf54lm20a_usb_debug_printf("[U6_ADC] t=%ums IBAT=%d IBUS=%d mA read=0x%02x rc=%d IBAT_INHIBITED=%u",
+        (unsigned)now,sample.values[U6_IBAT],sample.values[U6_IBUS],
+        (unsigned)sample.read,rc,(unsigned)ibat_inhibited);
+    /* Continuous mode has no ADC_DONE: valid means decoded, not proven fresh.
+     * Cache only a sample bracketed by USB presence and no removal event. */
+    if (vbus_before && wireless_input_vbus_present() &&
+        removed==atomic_get(&adc_usb_removed) && sample.valid) {
+        adc_pre=sample;
+        adc_pre_cached=true;
+    }
+}
 /* Only power policy owns this GPIO; transport transitions do not. */
 static void service_hold(bool want)
 {
@@ -221,6 +334,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
             (unsigned)usb_path_prepared,(unsigned)gauge_prepared,
             (unsigned)u6_comm_ready,(unsigned)u6_path_ready,(unsigned)hold_safety_latched);
     }
+    adc_service(now,names[mode]);
     if (now < next_poll && mode == last_mode) return;
     bool mode_changed=mode!=last_mode;
     if(mode_changed && mode==WL_USB) gauge_prepared=false;
@@ -298,6 +412,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
             names[mode], (unsigned)id, (unsigned)ctrl1, (unsigned)ctrl3,
             normal ? "NORMAL" : "NOT_NORMAL", (unsigned)st0, (unsigned)st1, (unsigned)fault);
     }
+    adc_configure(mode);
     /* USB preflight is independent of U6 readiness: diagnose both devices
      * while external power is still available. Never defer Control writes
      * to Wireless mode, and never guess a pack configuration. */
