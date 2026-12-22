@@ -1,6 +1,7 @@
 #ifndef NRF54LM20A_WIRELESS_U6_CHARGE_CONTROL_H
 #define NRF54LM20A_WIRELESS_U6_CHARGE_CONTROL_H
 #include "wireless_u6_charge_diag.h"
+#include "wireless_power_policy.h"
 /* Only an reviewed hardware-specific source profile may authorize charging.
  * No runtime HID command, default battery limits or generic enable flag. */
 struct u6_charge_profile {
@@ -48,6 +49,26 @@ static inline bool u6_enchg_probe_ok(bool usb_ready,int ce,int stat,
 {
     return usb_ready && ce==1 && stat==1 && !(c1&0x7fu) &&
         !(st1&0x18u) && !(fault&0xf8u);
+}
+/* Re-arm diagnostic only on stable changes; UNKNOWN switch debounce is
+ * not a new session. The independent charge fault latch is never reset. */
+struct u6_probe_session {
+    enum wl_supply_mode mode;
+    bool external, attempted;
+    uint32_t edge, seq;
+};
+static inline bool u6_probe_session_update(struct u6_probe_session *s,
+    enum wl_supply_mode mode,bool external,uint32_t edge)
+{
+    if(mode==WL_UNKNOWN)return false;
+    external=external && (mode==WL_USB || mode==WL_WIRELESS_USB);
+    if(s->mode==mode && s->external==external && s->edge==edge)return false;
+    s->mode=mode;
+    s->external=external;
+    s->edge=edge;
+    s->attempted=false;
+    ++s->seq;
+    return true;
 }
 enum u6_charge_control_state { U6_CHARGE_BLOCKED, U6_CHARGE_QUALIFY,
     U6_CHARGE_ACTIVE, U6_CHARGE_LATCHED };
