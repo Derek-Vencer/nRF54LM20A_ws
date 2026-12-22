@@ -20,6 +20,16 @@ int main(void)
     assert(u6_pack_fresh_agrees(true,3920,true,3900));
     assert(!u6_pack_fresh_agrees(true,3920,true,3819));
     assert(!u6_pack_fresh_agrees(true,4201,true,4200));
+    assert(u6_pack_adc_matches(true,890,true,890));
+    assert(!u6_pack_fresh_agrees(true,890,true,890));
+    assert(!u6_pack_adc_matches(true,890,true,3920));
+    assert(u6_enchg_probe_ok(true,1,1,0x80,1,5));
+    assert(!u6_enchg_probe_ok(true,0,1,0x80,1,5));
+    assert(!u6_enchg_probe_ok(true,1,0,0x80,1,5));
+    assert(!u6_enchg_probe_ok(false,1,1,0x80,1,5));
+    assert(!u6_enchg_probe_ok(true,1,1,0xa0,1,5));
+    assert(!u6_enchg_probe_ok(true,1,1,0x80,9,5));
+    assert(!u6_enchg_probe_ok(true,1,1,0x80,1,0x45));
     struct u6_charge_control c={0};
     assert(!u6_charge_profile_valid(&u6_pack_profile));
     assert(u6_charge_step(&c,false,false)==U6_CHARGE_NONE);
