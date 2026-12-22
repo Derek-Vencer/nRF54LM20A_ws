@@ -13,6 +13,13 @@ int main(void)
     assert(!u6_pack_ts_ratio(0,&ppm));
     assert(!u6_pack_ts_ratio(0x3ff,&ppm));
     assert(!u6_pack_ts_ratio(0x1000,&ppm));
+    assert(!u6_pack_fresh_agrees(true,894,true,892));
+    assert(!u6_pack_fresh_agrees(true,3920,true,894));
+    assert(!u6_pack_fresh_agrees(false,3920,true,3920));
+    assert(!u6_pack_fresh_agrees(true,3920,false,3920));
+    assert(u6_pack_fresh_agrees(true,3920,true,3900));
+    assert(!u6_pack_fresh_agrees(true,3920,true,3819));
+    assert(!u6_pack_fresh_agrees(true,4201,true,4200));
     struct u6_charge_control c={0};
     assert(!u6_charge_profile_valid(&u6_pack_profile));
     assert(u6_charge_step(&c,false,false)==U6_CHARGE_NONE);
