@@ -2,8 +2,8 @@
 #define NRF54LM20A_WIRELESS_U6_PACK_PROFILE_H
 #include "wireless_u6_charge_control.h"
 /* FT5936E2P manufacturer specification (4200 mAh, 3.7 V).
- * Specification data are diagnostic references, NOT charge authorization.
- * No approved recovery/precharge or board USB/timer/NTC qualification yet. */
+ * Manufacturer references; the separately documented conservative bench
+ * profile below is authorized after the engineer confirmed board validation. */
 #define U6_PACK_CAPACITY_MAH 4200u
 #define U6_PACK_NOMINAL_MV 3700u
 #define U6_PACK_STANDARD_MA 840u
@@ -47,7 +47,24 @@ static inline bool u6_pack_fresh_agrees(bool fresh_valid,int fresh_mv,
         !u6_pack_voltage_diagnostic_ok(periodic_mv))return false;
     return u6_pack_adc_matches(fresh_valid,fresh_mv,periodic_valid,periodic_mv);
 }
-/* Deliberately keep the physical charge gate closed. A normal pack must
- * be independently verified; 0.888 V is not a charge recovery candidate. */
-static const struct u6_charge_profile u6_pack_profile = { .approved=false };
+/* v0.3.0.22: operator confirmed board qualification. Limit the test
+ * charge below the room-temperature standard and cold-zone voltage limit.
+ * 4.05 V leaves margin against 4.10 V incl. charger regulation tolerance.
+ * 400 mA is a representable, derated current; terminate early at 90 mA.
+ * No recovery: min 3.50 V, well above the normal discharge endpoint.
+ * Retain observed board NTC/termination/timer values by exact readback;
+ * never write them. Input limit must already be <= 500 mA after USB config.
+ * These are conservative engineering choices, not vendor target settings. */
+static const struct u6_charge_profile u6_pack_profile = {
+    .approved=true, .min_mv=3500, .max_mv=4100,
+    .ichg_ma=400, .vreg_mv=4050, .ipre_ma=100, .iterm_ma=90,
+    .input_limit_ma=500, .ntc={0x3d,0x25,0x3f}, .charge0=0x06, .timer=0x5c
+};
+/* Additional narrow start check around nominal room-temperature ratio.
+ * This is not a calibrated thermometer; retain hardware TS_NORMAL check
+ * independently throughout the charge. No recovery or extended-temp charge. */
+static inline bool u6_pack_ts_charge_window(unsigned ppm)
+{
+    return ppm>=540000u && ppm<=640000u;
+}
 #endif
