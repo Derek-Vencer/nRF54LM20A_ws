@@ -40,6 +40,15 @@ static inline bool u6_charge_voltage_ok(const struct u6_charge_profile *p,int mv
 {
     return mv>=(int)p->min_mv && mv<=(int)p->max_mv;
 }
+/* Diagnostic writes only. CE must be physically inactive and STAT high.
+ * TS status may be abnormal because this is NOT permission to charge.
+ * Other faults, HIZ, watchdog, reset or discharge requests block the probe. */
+static inline bool u6_enchg_probe_ok(bool usb_ready,int ce,int stat,
+    uint8_t c1,uint8_t st1,uint8_t fault)
+{
+    return usb_ready && ce==1 && stat==1 && !(c1&0x7fu) &&
+        !(st1&0x18u) && !(fault&0xf8u);
+}
 enum u6_charge_control_state { U6_CHARGE_BLOCKED, U6_CHARGE_QUALIFY,
     U6_CHARGE_ACTIVE, U6_CHARGE_LATCHED };
 struct u6_charge_control {
