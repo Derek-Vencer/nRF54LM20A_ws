@@ -441,6 +441,15 @@ int km_nv_rgb_profile_write(unsigned int p,const uint8_t *data,size_t n)
 {
     return p<3u&&n==FX_SETTINGS_BYTES?rgb_v29_write(RGB_PROFILE_ID(p),data,n):-EINVAL;
 }
+/* Separate versioned records preserve existing RGB/keymap settings. */
+int km_nv_lock_read(unsigned int p,uint8_t data[3])
+{
+    return p<3u?rgb_v29_read(UINT32_C(0x52474214)+p,data,3):-EINVAL;
+}
+int km_nv_lock_write(unsigned int p,const uint8_t data[3])
+{
+    return p<3u?rgb_v29_write(UINT32_C(0x52474214)+p,data,3):-EINVAL;
+}
 int km_nv_rgb_shared_read(uint8_t data[7]){return rgb_v29_read(RGB_SHARED_ID,data,7);}
 int km_nv_rgb_shared_write(const uint8_t data[7]){return rgb_v29_write(RGB_SHARED_ID,data,7);}
 /* Independent record; keymap factory epoch invalidates previous RGB settings. */

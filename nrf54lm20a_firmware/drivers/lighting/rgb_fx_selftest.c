@@ -199,5 +199,19 @@ int main(void)
     CHECK(fx_profiles_restore(&profiles,0,&profile_cfg,&profile_scene,&shared)&&profile_cfg.general.pct==44);
     CHECK(!fx_profiles_restore(&profiles,3,&profile_cfg,&profile_scene,&shared));
     puts("[RGB_PROFILE_SELFTEST] PASS 3 profiles, migration seed, RAM retention, shared standby, event reset, saved mask");
+    uint8_t locks[FX_S][FX_R]={{0}};
+    /* Full PWM regardless of animation/standby; release restores fresh frame. */
+    for(unsigned int color=1;color<=5u;++color){
+        memset(&image,0,sizeof(image));locks[origin->s][origin->r]=(uint8_t)color;
+        CHECK(!fx_lock_overlay(&image,locks));
+        static const uint8_t bgr[5][3]={{0,0,255},{0,255,0},{255,0,0},{255,0,255},{255,255,255}};
+        for(unsigned int k=0;k<3u;++k)CHECK(image.row[oi][3u*og+k][col]==bgr[color-1u][k]);
+    }
+    memset(&image,255,sizeof(image));CHECK(fx_lock_overlay(&image,locks));
+    CHECK(image.row[oi][3u*og][col]==255&&image.row[oi][3u*og+1u][col]==255&&image.row[oi][3u*og+2u][col]==255);
+    CHECK(fx_chip_load(&image,0)+fx_chip_load(&image,1)+fx_chip_load(&image,2)<=CHROMA_LED_LOAD_LIMIT);
+    memset(locks,0,sizeof(locks));memset(&image,0,sizeof(image));image.row[oi][3u*og][col]=37;
+    CHECK(!fx_lock_overlay(&image,locks)&&image.row[oi][3u*og][col]==37);
+    puts("[RGB_LOCK_SELFTEST] PASS five colors, full PWM, load priority, unlock restores base");
     return 0;
 }

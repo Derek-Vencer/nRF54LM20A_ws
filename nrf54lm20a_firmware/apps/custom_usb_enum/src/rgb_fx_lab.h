@@ -3,6 +3,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "rgb_fx.h"
+#define RGB_LOCK_CONFIG 0xf0u
+void rgb_fx_lock_sync(unsigned int profile,uint8_t mask,uint8_t targets[FX_S][FX_R]);
+bool rgb_fx_lock_active(void);
+bool rgb_fx_lock_start_needed(void);
+int rgb_fx_lock_api(const uint8_t *q,size_t len,uint8_t out[32],bool can_save);
 #define RGB_FX_SET 0xe6u
 #define RGB_FX_INFO 0xe7u
 #define RGB_FX_PIXEL 0xe8u

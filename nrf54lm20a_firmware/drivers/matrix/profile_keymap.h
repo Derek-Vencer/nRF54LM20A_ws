@@ -34,6 +34,7 @@ typedef void (*km_edge_fn)(unsigned int r, unsigned int s, bool down,
                            km_action action, unsigned int profile, unsigned int layers);
 int km_init(struct km_state *k, const km_layers defaults);
 int km_init_profiles(struct km_state *k, const km_layers defaults[KM_PROFILES]);
+km_action km_resolve(const struct km_state *k,unsigned int s,unsigned int r);
 bool km_action_valid(km_action a,unsigned int layer);
 bool km_is_profile_action(km_action a);
 /* Shared consumer action table. Bits 0..5 retain existing meanings. */

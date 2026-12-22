@@ -28,6 +28,8 @@ int km_nv_rgb_full_read(uint8_t *data,size_t n);
 int km_nv_rgb_full_write(const uint8_t *data,size_t n);
 int km_nv_rgb_profile_read(unsigned int p,uint8_t *data,size_t n);
 int km_nv_rgb_profile_write(unsigned int p,const uint8_t *data,size_t n);
+int km_nv_lock_read(unsigned int p,uint8_t data[3]);
+int km_nv_lock_write(unsigned int p,const uint8_t data[3]);
 int km_nv_rgb_shared_read(uint8_t data[7]);
 int km_nv_rgb_shared_write(const uint8_t data[7]);
 #endif

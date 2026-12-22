@@ -63,6 +63,53 @@ static uint8_t power_state,actual_fast;
 static bool settings_saved,shared_saved;
 static struct fx_profiles profiles;
 static uint32_t profile_revision;
+/* Main loop owns durable palette; worker receives a coherent painted map. */
+static uint8_t lock_colors[3][3]={{4,4,4},{4,4,4},{4,4,4}};
+static uint8_t lock_targets[FX_S][FX_R],lock_mask;
+static bool lock_active;
+static bool lock_valid(const uint8_t c[3])
+{
+    return c[0]<5u&&c[1]<5u&&c[2]<5u;
+}
+void rgb_fx_lock_sync(unsigned int profile,uint8_t mask,uint8_t targets[FX_S][FX_R])
+{
+    uint8_t next[FX_S][FX_R]={{0}};bool active=false;
+    if(profile<3u)for(unsigned int s=0;s<FX_S;++s)for(unsigned int r=0;r<FX_R;++r)
+        if(targets[s][r]){next[s][r]=lock_colors[profile][targets[s][r]-1u]+1u;active=true;}
+    k_spinlock_key_t k=k_spin_lock(&guard);
+    bool changed=memcmp(next,lock_targets,sizeof(next))!=0;
+    memcpy(lock_targets,next,sizeof(next));lock_active=active;lock_mask=mask;
+    k_spin_unlock(&guard,k);
+    if(changed)k_sem_give(&wake);
+}
+bool rgb_fx_lock_active(void)
+{
+    k_spinlock_key_t k=k_spin_lock(&guard);bool active=lock_active;k_spin_unlock(&guard,k);
+    return active;
+}
+bool rgb_fx_lock_start_needed(void)
+{
+    k_spinlock_key_t k=k_spin_lock(&guard);
+    bool active=lock_active&&state==FX_IDLE&&!last_error;
+    k_spin_unlock(&guard,k);return active;
+}
+int rgb_fx_lock_api(const uint8_t *q,size_t len,uint8_t out[32],bool can_save)
+{
+    uint8_t p=len>=4u?q[3]:0u,op=len>=3u?q[2]:255u;int rc=0;
+    if(p<1u||p>3u||op>1u)rc=-EINVAL;
+    else if(op==1u){
+        if(len<7u||!lock_valid(q+4))rc=-EINVAL;
+        else if(!can_save)rc=-EBUSY;
+        else if(memcmp(lock_colors[p-1u],q+4,3)){
+            rc=km_nv_lock_write(p-1u,q+4);
+            if(!rc)memcpy(lock_colors[p-1u],q+4,3);
+        }
+    }
+    memset(out,0,32);memcpy(out,"LK\x01",3);out[3]=RGB_LOCK_CONFIG;out[4]=p;
+    if(p>=1u&&p<=3u)memcpy(out+5,lock_colors[p-1u],3);
+    out[8]=lock_mask;out[9]=100u;sys_put_le32((uint32_t)rc,out+16);
+    return 1;
+}
 static void decode_power(struct fx_power_config *p,const uint8_t d[7])
 {
     p->timeout=sys_get_le16(d);p->standby_pct=d[2];
@@ -114,6 +161,11 @@ static int save_settings(const struct fx_saved *s,const struct fx_scene *custom)
 }
 void rgb_fx_load_settings(unsigned int profile)
 {
+    for(unsigned int p=0;p<3u;++p){
+        uint8_t c[3];
+        if(!km_nv_lock_read(p,c)&&lock_valid(c))memcpy(lock_colors[p],c,3);
+        else memset(lock_colors[p],4,3);
+    }
     struct fx_saved s;fx_settings_defaults(&s,&settings_scene);
     int rc=km_nv_rgb_full_read(settings_data,sizeof(settings_data));
     bool legacy=!rc&&fx_settings_unpack(settings_data,&s,&settings_scene);
@@ -192,7 +244,7 @@ bool rgb_fx_boot(void)
 {
     int64_t now=k_uptime_get();
     k_spinlock_key_t k=k_spin_lock(&guard);
-    bool ready=state==FX_IDLE,launch=ready&&rgb_enabled;
+    bool ready=state==FX_IDLE,launch=ready&&(rgb_enabled||lock_active);
     struct fx_config next=config;
     if(launch)start_session(&next,now);
     k_spin_unlock(&guard,k);
@@ -229,9 +281,9 @@ void rgb_fx_user_off(void)
 {
     k_spinlock_key_t k=k_spin_lock(&guard);
     if(rgb_enabled){rgb_enabled=false;settings_saved=false;}
-    factory_notice=false;
+    factory_notice=false;bool keep=lock_active;
     k_spin_unlock(&guard,k);
-    rgb_fx_stop();
+    if(keep)k_sem_give(&wake);else rgb_fx_stop();
 }
 void rgb_fx_keys(const uint32_t stable[8])
 {
@@ -418,7 +470,9 @@ static void worker(void *a,void *b,void *c)
             events=pending_count;memcpy(batch,pending,events*sizeof(batch[0]));
             pending_count=0;kg=key_generation;key_on=keypress.enabled!=0;
             key_events=key_pending_count;memcpy(key_batch,key_pending,key_events*sizeof(key_batch[0]));key_pending_count=0;
-            bool stop=atomic_get(&cancelled);
+            uint8_t lock_frame[FX_S][FX_R];memcpy(lock_frame,lock_targets,sizeof(lock_frame));
+            bool general_on=rgb_enabled,lock_on=lock_active;
+            bool stop=atomic_get(&cancelled)||(!general_on&&!lock_on);
             k_spin_unlock(&guard,k);
             if(stop||!rgb_rail_allowed()){rc=0;break;}
             /* Reconfigure only between complete I2C frames; preserve the latched
@@ -463,7 +517,8 @@ static void worker(void *a,void *b,void *c)
                  * Keypress speed is captured per event; it never changes cfg. */
                 if(key_on)fx_keypress_mix(&desired,&snapshot,&key_bank,now);
             }
-            bool limited=fx_limit_frame(&desired);
+            if(!general_on&&!notice)memset(&desired,0,sizeof(desired));
+            bool limited=fx_lock_overlay(&desired,lock_frame);
             rc=flush(first);if(rc)break;
             int64_t duration=k_uptime_get()-begin;
             unsigned int interval=(1000u+cfg.fps-1u)/cfg.fps;

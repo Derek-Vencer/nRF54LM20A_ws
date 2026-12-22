@@ -208,6 +208,24 @@ static int perform_factory_reset(void)
 }
 #endif
 unsigned int km_lab_active_profile(void){return keymap.profile;}
+#if NRF54LM20A_RGB_LAB
+void km_lab_lock_sync(uint8_t mask)
+{
+    static const km_action usage[3]={0x53u,0x39u,0x47u};
+    uint8_t targets[FX_S][FX_R]={{0}};
+    static uint32_t last;
+    static uint8_t previous=255u;
+    uint32_t now=k_uptime_get_32();
+    if(mask==previous&&now-last<10u)return;
+    previous=mask;last=now;
+    if(mask)for(unsigned int s=0;s<FX_S;++s)for(unsigned int r=0;r<FX_R;++r){
+        km_action a=km_resolve(&keymap,s,r);
+        for(unsigned int i=0;i<3;++i)
+            if((mask&(1u<<i))&&a==usage[i])targets[s][r]=(uint8_t)(i+1u);
+    }
+    rgb_fx_lock_sync(keymap.profile,mask,targets);
+}
+#endif
 int km_lab_init(void)
 {
     int rc=km_selftest();if(rc)return -EINVAL;
@@ -519,6 +537,7 @@ int km_lab_api(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE])
     if(q&&out&&len>=2&&len<=RAW_API_SIZE&&q[0]==0xfa){
         if(q[1]>=KDF_INFO&&q[1]<=KDF_REBOOT)return dfu_usb_api(q,len,out);
 #if NRF54LM20A_RGB_LAB
+        if(q[1]==RGB_LOCK_CONFIG)return rgb_fx_lock_api(q,len,out,km_lab_dfu_idle()&&!dfu_usb_locked()&&!rgb_lab_dfu_paused());
         if(q[1]>=RGB_INFO&&q[1]<=RGB_FX_DFU_PAUSE)return rgb_lab_api(q,len,out,km_lab_dfu_idle(),dfu_usb_locked());
 #endif
         if(dfu_usb_locked()){

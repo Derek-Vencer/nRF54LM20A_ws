@@ -45,6 +45,7 @@ bool fx_ripple_add(struct fx_ripple_bank *bank,const struct fx_scene *scene,
 uint32_t fx_ripple_level(const struct fx_ripple_bank *bank,unsigned int x,unsigned int y,uint32_t now);
 uint32_t fx_chip_load(const struct fx_image *image,unsigned int chip);
 bool fx_limit_frame(struct fx_image *image);
+bool fx_lock_overlay(struct fx_image *image,uint8_t targets[FX_S][FX_R]);
 void fx_render(struct fx_image *out,const struct fx_scene *scene,
                const struct fx_ripple_bank *bank,const struct fx_config *c,uint32_t now,uint32_t elapsed);
 /* Overlay is independent of general FX and never changes its phase. */

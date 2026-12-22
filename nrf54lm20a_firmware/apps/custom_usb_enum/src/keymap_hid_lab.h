@@ -13,6 +13,9 @@ extern const uint8_t km_hid_descriptor[];
 extern const uint16_t km_hid_descriptor_size;
 int km_lab_init(void);
 unsigned int km_lab_active_profile(void);
+#if NRF54LM20A_RGB_LAB
+void km_lab_lock_sync(uint8_t mask);
+#endif
 void km_lab_reset(void);
 void km_lab_fault(int rc);
 void km_lab_frame(const struct nrf54lm20a_matrix_frame *f,uint32_t now_us);

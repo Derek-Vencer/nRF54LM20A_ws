@@ -149,6 +149,39 @@ bool fx_limit_frame(struct fx_image *image)
                 image->row[chip][row][col]=(uint8_t)((uint32_t)image->row[chip][row][col]*CHROMA_LED_LOAD_LIMIT/sum);
     return true;
 }
+/* Reserve full Lock PWM first; only scale the unprotected background. */
+bool fx_lock_overlay(struct fx_image *image,uint8_t targets[FX_S][FX_R])
+{
+    static const struct fx_color palette[5]={{255,0,0},{0,255,0},{0,0,255},{255,0,255},{255,255,255}};
+    uint32_t reserved=0;
+    for(unsigned int i=0;i<FX_CHIPS;++i)for(unsigned int g=0;g<FX_GROUPS;++g)
+        for(unsigned int w=0;w<FX_SWITCHES;++w){
+            const struct rgb_physical_position *p=&rgb_physical_map[i][g][w];
+            if(!p->trigger_valid||p->r>=FX_R||p->s>=FX_S||!chroma_static_populated(i,w+1u,g+1u))continue;
+            unsigned int n=targets[p->s][p->r];if(!n||n>5u)continue;
+            struct fx_color v=palette[n-1u];unsigned int col=3u*(w/2u)+(w%2u);
+            for(unsigned int k=0;k<3u;++k)image->row[i][3u*g+k][col]=0;
+            reserved+=(uint32_t)(v.r+v.g+v.b)*(i==2u?2u:1u);
+        }
+    uint32_t sum=0;for(unsigned int i=0;i<FX_CHIPS;++i)sum+=fx_chip_load(image,i);
+    uint32_t remaining=reserved>=CHROMA_LED_LOAD_LIMIT?0u:CHROMA_LED_LOAD_LIMIT-reserved;
+    bool limited=sum>remaining;
+    if(limited)for(unsigned int i=0;i<FX_CHIPS;++i)for(unsigned int r=0;r<FX_ROWS;++r)
+        for(unsigned int c=0;c<fx_row_bytes(i);++c)
+            image->row[i][r][c]=(uint8_t)((uint32_t)image->row[i][r][c]*remaining/sum);
+    for(unsigned int i=0;i<FX_CHIPS;++i)for(unsigned int g=0;g<FX_GROUPS;++g)
+        for(unsigned int w=0;w<FX_SWITCHES;++w){
+            const struct rgb_physical_position *p=&rgb_physical_map[i][g][w];
+            if(!p->trigger_valid||p->r>=FX_R||p->s>=FX_S||!chroma_static_populated(i,w+1u,g+1u))continue;
+            unsigned int n=targets[p->s][p->r];if(!n||n>5u)continue;
+            struct fx_color v=palette[n-1u];unsigned int col=3u*(w/2u)+(w%2u);
+            image->row[i][3u*g][col]=v.b;
+            image->row[i][3u*g+1u][col]=v.g;
+            image->row[i][3u*g+2u][col]=v.r;
+        }
+    /* Extreme duplicate remaps may exceed the safe ceiling on their own. */
+    return fx_limit_frame(image)||limited;
+}
 void fx_render_phase(struct fx_image *out,const struct fx_scene *scene,
                const struct fx_ripple_bank *bank,const struct fx_config *c,uint32_t now,uint32_t phase_q32,uint16_t pct_q8)
 {

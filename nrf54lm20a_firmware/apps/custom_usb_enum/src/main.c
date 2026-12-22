@@ -707,6 +707,7 @@ int main(void)
 #if NRF54LM20A_USB_DFU
         dfu_usb_service(dfu_lab_link_ok((uint32_t)current),raw_api_hid_tx_idle()&&!atomic_get(&busy),(uint32_t)current);
 #if NRF54LM20A_RGB_LAB
+        km_lab_lock_sync(keyboard_mode&&dfu_lab_link_ok((uint32_t)current)?(uint8_t)(atomic_get(&leds)&7u):0u);
         rgb_lab_service(keyboard_mode&&dfu_lab_link_ok((uint32_t)current),km_lab_dfu_idle()&&!atomic_get(&busy),dfu_usb_locked(),
             keyboard_mode&&atomic_get(&rgb_vbus_removed)==rgb_seen_removal&&!atomic_get(&fault));
 #endif
