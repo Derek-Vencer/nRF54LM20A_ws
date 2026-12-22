@@ -1,8 +1,19 @@
 #include <assert.h>
 #include <stdio.h>
 #include "wireless_u6_pack_profile.h"
+#include "wireless_battery_verify.h"
 int main(void)
 {
+    assert(wl_battery_compare(true,3918,true,3906)==WL_BAT_COMPARE_AGREE);
+    assert(wl_battery_compare(true,890,true,890)==WL_BAT_COMPARE_OUT_OF_RANGE);
+    assert(wl_battery_compare(true,3918,false,0)==WL_BAT_COMPARE_UNAVAILABLE);
+    assert(wl_battery_compare(false,3918,true,3906)==WL_BAT_COMPARE_UNAVAILABLE);
+    assert(wl_battery_compare(true,3918,true,3700)==WL_BAT_COMPARE_MISMATCH);
+    assert(wl_battery_candidate(WL_BATTERY_REQUEST,false,false,true,WL_SOURCE_BATTERY_CANDIDATE,true,3918,3958,0));
+    assert(!wl_battery_candidate(WL_BATTERY_REQUEST,false,false,true,WL_SOURCE_BATTERY_CANDIDATE,true,3918,3958,5145));
+    assert(!wl_battery_candidate(WL_BATTERY_REQUEST,false,false,true,WL_SOURCE_BATTERY_CANDIDATE,false,3918,3958,0));
+    assert(!wl_battery_candidate(WL_USB,false,false,true,WL_SOURCE_BATTERY_CANDIDATE,true,3918,3958,0));
+    assert(!wl_battery_candidate(WL_BATTERY_REQUEST,false,false,false,WL_SOURCE_BATTERY_CANDIDATE,true,3918,3958,0));
     unsigned ppm=0;
     assert(U6_PACK_CAPACITY_MAH==4200 && U6_PACK_STANDARD_MA==840);
     assert(!u6_pack_voltage_diagnostic_ok(888));
