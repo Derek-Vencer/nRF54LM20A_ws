@@ -1,10 +1,33 @@
 #ifndef NRF54LM20A_WIRELESS_U6_PACK_PROFILE_H
 #define NRF54LM20A_WIRELESS_U6_PACK_PROFILE_H
 #include "wireless_u6_charge_control.h"
-/* FT5936E2P: charge-current, minimum safe voltage, thermal/NTC
- * and timer compatibility not documented for this board. Keep off.
- * Do not change approved without manufacturer data and bench validation
- * with an independently verified healthy pack. The 0.888 V pack is
- * not a charge recovery candidate. */
+/* FT5936E2P manufacturer specification (4200 mAh, 3.7 V).
+ * Specification data are diagnostic references, NOT charge authorization.
+ * No approved recovery/precharge or board USB/timer/NTC qualification yet. */
+#define U6_PACK_CAPACITY_MAH 4200u
+#define U6_PACK_NOMINAL_MV 3700u
+#define U6_PACK_STANDARD_MA 840u
+#define U6_PACK_STANDARD_MV 4200u
+#define U6_PACK_TERMINATION_MA 84u
+#define U6_PACK_DISCHARGE_END_MV 3000u
+#define U6_PACK_NTC_OHM 10000u
+#define U6_PACK_NTC_B 3435u
+/* Nominal TS/REGN ratios calculated from the reviewed board network
+ * and pack NTC, not calibrated temperature or protection thresholds. */
+#define U6_PACK_TS_25C_PPM 590526u
+#define U6_PACK_TS_0C_PPM 735874u
+#define U6_PACK_TS_45C_PPM 446600u
+static inline bool u6_pack_voltage_diagnostic_ok(int mv)
+{
+    return mv >= (int)U6_PACK_DISCHARGE_END_MV && mv <= (int)U6_PACK_STANDARD_MV;
+}
+static inline bool u6_pack_ts_ratio(uint16_t raw, unsigned *ppm)
+{
+    if (raw == 0 || raw >= 0x3ffu) return false; /* saturated/invalid */
+    *ppm=(unsigned)raw*961u;
+    return true;
+}
+/* Deliberately keep the physical charge gate closed. A normal pack must
+ * be independently verified; 0.888 V is not a charge recovery candidate. */
 static const struct u6_charge_profile u6_pack_profile = { .approved=false };
 #endif
