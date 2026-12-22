@@ -14,6 +14,9 @@
 #ifdef NRF54LM20A_WIRELESS_INPUT_LAB
 #include "wireless_input.h"
 #endif
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+#include "wireless_power.h"
+#endif
 #ifdef NRF54LM20A_PLATFORM_POLICY
 #include "platform_policy.h"
 #endif
@@ -471,14 +474,35 @@ int main(void)
     if (rc) { printk("[CONTROLS_SELFTEST] FAIL line=%d\n", rc); return 1; }
     printk("[CONTROLS_SELFTEST] PASS (synthetic encoder and media only)\n");
 #endif
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+    /* Zephyr devices and basic selftests are ready. Assert power hold before
+     * application, storage, RGB and USB setup, then take real filter samples. */
+    wireless_input_init();
+    for (unsigned i=0;i<3;i++) {
+        if (i) k_sleep(K_MSEC(10));
+        wireless_input_service(k_uptime_get(),false);
+    }
+#endif
 #if NRF54LM20A_KEYMAP_HID
     rc=km_lab_init();
-    if(rc){printk("[KEYMAP] init failed=%d\n",rc);return rc;}
+    if(rc){
+        printk("[KEYMAP] init failed=%d\n",rc);
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+        wireless_power_abort_init();
+#endif
+        return rc;
+    }
     printk("[PROFILE_KEYMAP_SELFTEST] PASS; 3 profiles x 3 layers\n");
 #endif
 #if NRF54LM20A_RAW_API && !defined(NRF54LM20A_WIRELESS_DFU)
     rc=raw_api_selftest();
-    if(rc){printk("[RAW_API_SELFTEST] FAIL line=%d\n",rc);return 1;}
+    if(rc){
+        printk("[RAW_API_SELFTEST] FAIL line=%d\n",rc);
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+        wireless_power_abort_init();
+#endif
+        return 1;
+    }
     printk("[RAW_API_SELFTEST] PASS\n");
 #endif
 #if NRF54LM20A_USB_DFU
@@ -493,12 +517,15 @@ int main(void)
     memset(release_report, 0, LAB_REPORT_SIZE);
     if (!lab_enable || !NRF54LM20A_USB_VID || !NRF54LM20A_USB_PID || !NRF54LM20A_USB_POWER_MA) {
         printk("[USB] BLOCKED: enable, authorized VID/PID and reviewed power required\n");
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+        wireless_power_abort_init();
+#endif
         return 0;
     }
     printk("[USB] VID=0x%04x PID=0x%04x bus_power_ma=%u\n",
            (unsigned int)NRF54LM20A_USB_VID, (unsigned int)NRF54LM20A_USB_PID,
            (unsigned int)NRF54LM20A_USB_POWER_MA);
-#ifdef NRF54LM20A_WIRELESS_INPUT_LAB
+#if defined(NRF54LM20A_WIRELESS_INPUT_LAB) && !defined(NRF54LM20A_WIRELESS_POWER_LAB)
     wireless_input_init();
 #endif
     rc = usb_start();
