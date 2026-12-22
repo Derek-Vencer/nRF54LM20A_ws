@@ -10,13 +10,15 @@ static void check(enum u6_adc_channel ch,uint16_t raw,int expected)
 int main(void)
 {
     int value=123;
-    assert(u6_adc_regs[U6_VBAT]==0x2e && u6_adc_regs[U6_IBAT]==0x2a);
-    assert(u6_adc_regs[U6_VSYS]==0x30 && u6_adc_regs[U6_VBUS]==0x2c);
-    assert(u6_adc_regs[U6_IBUS]==0x28);
-    assert(U6_ADC_CONFIG==0x80 && U6_ADC_CHANNELS==0x07);
+    assert(u6_adc_regs[U6_VBAT]==0x30 && u6_adc_regs[U6_IBAT]==0x2a);
+    assert(u6_adc_regs[U6_VSYS]==0x32 && u6_adc_regs[U6_VBUS]==0x2c);
+    assert(u6_adc_regs[U6_IBUS]==0x28 && u6_adc_regs[U6_VPMID]==0x2e);
+    assert(U6_ADC_CONFIG==0x80 && U6_ADC_CHANNELS==0x06);
     check(U6_VBAT,4000,3980);
     check(U6_VSYS,4000,3980);
     check(U6_VBUS,5040,5002);
+    check(U6_VPMID,5040,5002);
+    check(U6_VBAT,892,888);
     check(U6_IBAT,0x03e8,1000);
     check(U6_IBAT,0xfc18,-1000);
     check(U6_IBUS,0x00c8,200);
