@@ -58,5 +58,26 @@ int km_selftest(void)
     CHECK(km_consumer_select(0x10,0x70)==0xe9);
     CHECK(km_consumer_select(0xc0,0)==0x6f);
     CHECK(km_consumer_bit(0x106e)<0);
+    /* Wireless factory defaults must affect only Layer 1, all three profiles.
+     * Reject a missing/duplicate base number without mutating another profile. */
+    CHECK(!km_init(&k,defaults));
+    for(unsigned int p=0;p<KM_PROFILES;++p)
+        for(unsigned int i=0;i<5;++i)
+            CHECK(!km_set(&k,p,0,1,i,(km_action)(0x1eu+i)));
+    CHECK(!km_wireless_factory_defaults(&k));
+    for(unsigned int p=0;p<KM_PROFILES;++p)
+        for(unsigned int i=0;i<5;++i){
+            CHECK(k.map[p][0][1][i]==0x1eu+i);
+            CHECK(k.map[p][1][1][i]==KM_BT1+i);
+            CHECK(k.map[p][2][1][i]==KM_NONE);
+        }
+    CHECK(!km_set(&k,0,1,1,0,KM_TRANSPARENT));
+    CHECK(!km_set(&k,2,0,1,4,KM_NONE));
+    CHECK(km_wireless_factory_defaults(&k)<0);
+    CHECK(k.map[0][1][1][0]==KM_TRANSPARENT);
+    CHECK(!km_set(&k,2,0,1,4,0x22));
+    CHECK(!km_set(&k,2,0,1,5,0x22));
+    CHECK(km_wireless_factory_defaults(&k)<0);
+    CHECK(k.map[0][1][1][0]==KM_TRANSPARENT);
     return 0;
 }

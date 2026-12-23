@@ -141,6 +141,9 @@ void raw_api_hid_service(bool active)
 #ifdef NRF54LM20A_WIRELESS_POWER_LAB
             pending[7]=1; /* independent power telemetry, PWR01 */
 #endif
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+            pending[8]=1; /* BT1..BT4/RF remap support */
+#endif
             rc=1;
 #ifdef NRF54LM20A_WIRELESS_POWER_LAB
         }else if(r.bytes[0]==0xfa && r.bytes[1]==POWER_TELEMETRY_CMD){

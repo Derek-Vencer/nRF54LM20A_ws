@@ -185,6 +185,9 @@ void km_lab_reset(void)
 static int init_factory_map(struct km_state *k)
 {
     int rc=km_init_profiles(k,bench_defaults);
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    if(!rc)rc=km_wireless_factory_defaults(k);
+#endif
     if(rc)return rc;
 #if NRF54LM20A_ENCODER_REMAP
     if(!km_rotary_defaults_ok(k))return -EINVAL;

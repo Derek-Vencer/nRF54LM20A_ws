@@ -77,6 +77,28 @@ int km_init_profiles(struct km_state *k,const km_layers defaults[KM_PROFILES])
     k->forced_layer=KM_LAYER_AUTO;
     return 0;
 }
+int km_wireless_factory_defaults(struct km_state *k)
+{
+    if(!k)return -EINVAL;
+    uint8_t rows[KM_PROFILES][5],cols[KM_PROFILES][5];
+    for(unsigned int p=0;p<KM_PROFILES;++p){
+        for(unsigned int i=0;i<5;++i){
+            unsigned int found=0;
+            for(unsigned int s=0;s<NRF54LM20A_MATRIX_S;++s)
+                for(unsigned int r=0;r<NRF54LM20A_MATRIX_R;++r)
+                    if(k->map[p][0][s][r]==0x1eu+i){
+                        /* R16/S0..3 are virtual rotary positions. */
+                        if(r==16u&&s<4u)return -EINVAL;
+                        rows[p][i]=(uint8_t)r;cols[p][i]=(uint8_t)s;++found;
+                    }
+            if(found!=1u)return -EINVAL;
+        }
+    }
+    for(unsigned int p=0;p<KM_PROFILES;++p)
+        for(unsigned int i=0;i<5;++i)
+            k->map[p][1][cols[p][i]][rows[p][i]]=(km_action)(KM_BT1+i);
+    return 0;
+}
 void km_reset(struct km_state *k)
 {
     memset(k->held,0,sizeof(k->held));km_socd_reset(&k->socd);
