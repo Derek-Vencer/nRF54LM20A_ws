@@ -474,3 +474,31 @@ int km_nv_rgb_write(const uint8_t data[7])
     int rc=km_nv_rgb_read(check);return rc?rc:memcmp(check,data,7)?-EIO:0;
 }
 #endif
+
+#if defined(NRF54LM20A_WIRELESS_FULL) && defined(CONFIG_SETTINGS_CUSTOM)
+#include "bt_settings_shared.h"
+#include "bt_settings_record.h"
+BUILD_ASSERT(BT_SETTINGS_MAX_BYTES+256u<SECTOR_SIZE);
+/* Only the Bluetooth settings backend accesses this unique record ID.
+ * Its mutex protects the compound read/modify/write; ZMS serializes individual
+ * operations across the different application record IDs. Mount once only. */
+int km_nv_bt_blob_read(uint8_t *data,size_t cap)
+{
+    if(!store.ready||!data)return -EIO;
+    ssize_t n=zms_get_data_length(&fs,BT_SETTINGS_RECORD_ID);
+    if(n<0)return (int)n;
+    if(n<(ssize_t)BT_SETTINGS_HEADER_BYTES||(size_t)n>cap)return -EINVAL;
+    ssize_t rc=zms_read(&fs,BT_SETTINGS_RECORD_ID,data,(size_t)n);
+    return rc==n?(int)n:rc<0?(int)rc:-EIO;
+}
+int km_nv_bt_blob_write(const uint8_t *data,size_t n)
+{
+    if(!store.ready||store.blocked)return -EIO;
+#if NRF54LM20A_USB_DFU
+    if(dfu_usb_locked())return -EBUSY;
+#endif
+    if(bt_settings_record_validate(data,n))return -EINVAL;
+    ssize_t rc=zms_write(&fs,BT_SETTINGS_RECORD_ID,data,n);
+    return rc<0?(int)rc:(rc==0||rc==(ssize_t)n)?0:-EIO;
+}
+#endif
