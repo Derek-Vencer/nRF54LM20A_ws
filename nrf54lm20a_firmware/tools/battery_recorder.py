@@ -1,7 +1,8 @@
-"""Read-only battery recorder for nRF54LM20A Keyboard Test v0.1.35."""
+"""Read-only battery recorder for nRF54LM20A Keyboard Test v0.1.36."""
 import csv
 import datetime as dt
 import re
+import struct
 import time
 from pathlib import Path
 import tkinter as tk
@@ -62,6 +63,21 @@ def decode(line):
     return dict(device_ms=int(t), mode=mode, category=category, external=int(ext),
                 charge_enabled=int(chg), adc_ms=int(rest[6]), valid=mask, **values)
 
+POWER_TELEMETRY_CMD = 0x03
+def decode_power_report(data):
+    if len(data) != 32 or data[:4] != b"PWR\x01" or any(data[28:]):
+        raise ValueError("Invalid PWR01 report")
+    _, mode, ext, chg, mask, t, adc_t, u8v, u8i, u6v, u6i, vbus, ibus = struct.unpack("<4sBBBBIIHhHhHh4x", data)
+    if mode == 0:
+        if any(data[4:]): raise ValueError("Invalid empty PWR01")
+        return None
+    if mode not in (1, 2, 3) or ext not in (0,1) or chg not in (0,1) or mask & ~63:
+        raise ValueError("Invalid PWR01 state")
+    name = {1:"USB", 2:"WIRELESS_USB", 3:"BATTERY_REQUEST"}[mode]
+    sample = decode(f"[POWER_SAMPLE] t={t} mode={name} ext={ext} chg={chg} u8v={u8v} u8i={u8i} u6v={u6v} u6i={u6i} vbus={vbus} ibus={ibus} adc_t={adc_t} valid={mask:02x}")
+    if sample is None: raise ValueError("Inconsistent PWR01 mode")
+    return sample
+
 class RecordStore:
     def __init__(self, interval=5):
         self.interval = interval
@@ -116,8 +132,10 @@ class RecordStore:
             writer.writerows(self.rows)
 
 class BatteryRecorder:
-    def __init__(self, parent, root, demo=False):
+    def __init__(self, parent, root, demo=False, on_usb_watch=lambda enabled:None):
         self.parent, self.root, self.demo = parent, root, demo
+        self.on_usb_watch = on_usb_watch
+        self.api_available = False
         self.store = RecordStore()
         self.running = False
         self.tail = None
@@ -221,12 +239,14 @@ class BatteryRecorder:
             except OSError as e:
                 self.status.set(str(e)); return
         self.running = True
+        self.on_usb_watch(self.source.get() == "USB HID")
         self.src.configure(state="disabled")
         self.intbox.configure(state="disabled")
         self.start_btn.configure(state="disabled")
         self.status.set("Recording new firmware samples; no fabricated or repeated values.")
     def stop(self):
         self.running = False
+        self.on_usb_watch(False)
         if self.tail:
             self.tail.close()
             self.tail = None
@@ -242,13 +262,24 @@ class BatteryRecorder:
             return
         self.store = RecordStore(int(self.interval.get()))
         self.redraw()
+    def set_api_available(self, enabled):
+        self.api_available = bool(enabled)
     def feed(self, line, source="USB HID"):
+        if source == "USB HID" and self.api_available:
+            return  # Never mix debug duplicates into independent API sessions.
+        self.feed_sample(decode(line), source)
+    def feed_api(self, sample):
+        if self.api_available:
+            self.feed_sample(sample, "USB HID")
+    def feed_sample(self, sample, source):
         if not self.running or self.source.get() != source:
             return
-        if self.store.append(decode(line), source):
+        if self.store.append(sample, source):
             self.dirty = True
-            self.status.set(f"Recording: {len(self.store.rows)} samples | {source} | {self.store.rows[-1]['category']}")
+            channel = "USB HID API" if source == "USB HID" and self.api_available else source
+            self.status.set(f"Recording: {len(self.store.rows)} samples | {channel} | {self.store.rows[-1]['category']}")
     def usb_disconnected(self):
+        self.api_available = False
         if self.running and self.source.get() == 'USB HID':
             self.store.boundary()
             self.status.set('USB disconnected; waiting for new samples.')
@@ -368,6 +399,16 @@ class BatteryRecorder:
 def selftest():
     import tempfile
     assert VOLTAGE_LIMITS == (0.0, 5.5)
+    report=struct.pack("<4sBBBBIIHhHhHh4x",b"PWR\x01",1,1,0,0x37,1234,1200,4021,-5,4032,0,5145,44)
+    sample=decode_power_report(report)
+    assert sample["vbus"]==5145 and sample["u8i"]==-5 and sample["u6i"] is None and sample["category"]==MODES[1]
+    assert decode_power_report(b"PWR\x01"+bytes(28)) is None
+    try: decode_power_report(report[:-1])
+    except ValueError: pass
+    else: raise AssertionError("short PWR report accepted")
+    try: decode_power_report(report[:4]+bytes((3,))+report[5:])
+    except ValueError: pass
+    else: raise AssertionError("inconsistent mode accepted")
     voltage, current = chart_series(COMBINED)
     assert [item[0] for item in voltage] == ["vbus", "u8v"] and current[0] == "u8i"
     assert [item[0] for item in chart_series("Battery (U8)")[0]] == ["u8v"]
@@ -399,6 +440,23 @@ def selftest():
         with path.open(encoding="utf-8-sig") as f:
             data=list(csv.DictReader(f));assert len(data)==3 and data[-1]["u8i"]=="-125"
     from unittest.mock import Mock
+    api_rec = BatteryRecorder.__new__(BatteryRecorder)
+    api_rec.running = True
+    api_rec.source = Mock(); api_rec.source.get.return_value = "USB HID"
+    api_rec.api_available = True
+    api_rec.store = RecordStore(1); api_rec.status = Mock(); api_rec.dirty = False
+    api_rec.feed(record) # echoed Debug HID must not be mixed with API samples.
+    assert not api_rec.store.rows
+    api_rec.feed_api(sample)
+    assert len(api_rec.store.rows)==1 and api_rec.store.rows[0]["u8i"]==-5
+    api_rec.feed_api(sample)
+    assert len(api_rec.store.rows)==1
+    api_rec.set_api_available(False)
+    api_rec.feed_api(sample)
+    assert len(api_rec.store.rows)==1
+    api_rec.store = RecordStore(1)
+    api_rec.feed(record)
+    assert len(api_rec.store.rows)==1 # v0.3.0.28 fallback
     recorder = BatteryRecorder.__new__(BatteryRecorder)
     recorder.store = RecordStore(1)
     recorder.store.append(idle, "USB HID")
@@ -415,4 +473,4 @@ def selftest():
     assert recorder.right.plot.call_args.args[1] == [400]
     recorder.ax.set_ylim.assert_called_once_with(0.0, 5.5)
     recorder.right.yaxis.set_label_position.assert_called_once_with("right")
-    print("[BATTERY_RECORDER_SELFTEST] PASS USB/RTT parser, mode routing, validity, signed current, cadence, CSV, triple traces and fixed axes")
+    print("[BATTERY_RECORDER_SELFTEST] PASS USB/RTT parser, mode routing, validity, signed current, cadence, CSV, triple traces, fixed axes, PWR01 and API/debug routing")

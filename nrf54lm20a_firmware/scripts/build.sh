@@ -14,7 +14,7 @@ case "$role" in
     JP_WIRELESS) sku=JP_WIRELESS; role=wireless-bsp ;;
 esac
 if [[ "$sku" != LEGACY ]]; then
-    export NRF54LM20A_BUILD_SKU="$sku" NRF54LM20A_USB_DEBUG_LOG=1
+    export NRF54LM20A_BUILD_SKU="$sku" NRF54LM20A_USB_DEBUG_LOG="${NRF54LM20A_USB_DEBUG_LOG:-1}"
 fi
 dk="nrf54lm20dk/nrf54lm20a/cpuapp"
 custom="nrf54lm20a_kbd/nrf54lm20a/cpuapp"

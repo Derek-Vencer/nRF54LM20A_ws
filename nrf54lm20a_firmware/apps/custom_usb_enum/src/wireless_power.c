@@ -29,6 +29,8 @@ static const struct gpio_dt_spec hold = GPIO_DT_SPEC_GET(DT_NODELABEL(wireless_b
 static bool ce_configured, hold_configured, hold_active;
 static int64_t next_alive,next_recorder;
 static bool recorder_gauge_verified;
+static struct power_telemetry_sample recorder_sample;
+static int64_t recorder_stamp = -1;
 static struct wl_hold_policy hold_policy;
 static bool hold_safety_latched, u6_comm_ready, u6_path_ready;
 static bool usb_path_prepared, gauge_prepared;
@@ -864,8 +866,12 @@ void wireless_power_abort_init(void)
  * U8 current is signed; U6 IBAT may be invalid when charging is disabled. */
 static void recorder_service(int64_t now,enum wl_supply_mode mode)
 {
+    if(recorder_stamp>=0 && (mode!=recorder_sample.mode ||
+       wireless_input_vbus_present()!=(bool)recorder_sample.external ||
+       charge_active()!=(bool)recorder_sample.charging))recorder_stamp=-1;
     if(now<next_recorder)return;
     next_recorder=now+1000;
+    recorder_stamp=-1;
     if(mode!=WL_USB&&mode!=WL_WIRELESS_USB&&mode!=WL_BATTERY_REQUEST)return;
     bool external=wireless_input_vbus_present();
     if((mode==WL_BATTERY_REQUEST&&external)||(mode!=WL_BATTERY_REQUEST&&!external))return;
@@ -887,11 +893,35 @@ static void recorder_service(int64_t now,enum wl_supply_mode mode)
         if(external&&(adc_latest.valid&(1u<<U6_IBUS)))valid|=32u;
     }
     if(mode==WL_BATTERY_REQUEST)valid&=3u;
+    recorder_sample=(struct power_telemetry_sample){
+        .mode=(uint8_t)mode,.external=external,.charging=charge_active(),.valid=(uint8_t)valid,
+        .t=(uint32_t)now,.adc_t=(uint32_t)adc_latest.t,.u8v=bv,.u8i=(int16_t)bi,
+        .u6v=(uint16_t)adc_latest.values[U6_VBAT],.u6i=(int16_t)adc_latest.values[U6_IBAT],
+        .vbus=(uint16_t)adc_latest.values[U6_VBUS],.ibus=(int16_t)adc_latest.values[U6_IBUS]
+    };
+    recorder_stamp=now;
+#if NRF54LM20A_USB_DEBUG_LOG
     nrf54lm20a_usb_debug_printf("[POWER_SAMPLE] t=%u mode=%s ext=%u chg=%u u8v=%u u8i=%d u6v=%d u6i=%d vbus=%d ibus=%d adc_t=%u valid=%02x",
         (unsigned)now,mode==WL_USB?"USB":mode==WL_WIRELESS_USB?"WIRELESS_USB":"BATTERY_REQUEST",
         (unsigned)external,(unsigned)charge_active(),(unsigned)bv,(int)(int16_t)bi,
         adc_latest.values[U6_VBAT],adc_latest.values[U6_IBAT],
         adc_latest.values[U6_VBUS],adc_latest.values[U6_IBUS],(unsigned)adc_latest.t,valid);
+#else
+    printk("[POWER_SAMPLE] t=%u mode=%s ext=%u chg=%u u8v=%u u8i=%d u6v=%d u6i=%d vbus=%d ibus=%d adc_t=%u valid=%02x\n",
+        (unsigned)now,mode==WL_USB?"USB":mode==WL_WIRELESS_USB?"WIRELESS_USB":"BATTERY_REQUEST",
+        (unsigned)external,(unsigned)charge_active(),(unsigned)bv,(int)(int16_t)bi,
+        adc_latest.values[U6_VBAT],adc_latest.values[U6_IBAT],
+        adc_latest.values[U6_VBUS],adc_latest.values[U6_IBUS],(unsigned)adc_latest.t,valid);
+#endif
+}
+/* Called by Raw HID service in the same main-loop context as recorder_service. */
+void wireless_power_telemetry_read(uint8_t out[POWER_TELEMETRY_SIZE])
+{
+    int64_t now=k_uptime_get();
+    bool fresh=recorder_stamp>=0 && now>=recorder_stamp && now-recorder_stamp<=1500 &&
+        service_mode==recorder_sample.mode && wireless_input_vbus_present()==(bool)recorder_sample.external &&
+        charge_active()==(bool)recorder_sample.charging;
+    power_telemetry_encode(out,fresh?&recorder_sample:NULL);
 }
 void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_configured)
 {

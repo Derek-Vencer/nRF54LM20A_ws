@@ -7,6 +7,9 @@
 #include "keymap_hid_lab.h"
 #endif
 #include "debug_hid.h"
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+#include "wireless_power.h"
+#endif
 #include <errno.h>
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -135,7 +138,16 @@ void raw_api_hid_service(bool active)
 #endif
             pending[5]=NRF54LM20A_KEYMAP_HID;
             pending[6]=NRF54LM20A_RGB_LAB;
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+            pending[7]=1; /* independent power telemetry, PWR01 */
+#endif
             rc=1;
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+        }else if(r.bytes[0]==0xfa && r.bytes[1]==POWER_TELEMETRY_CMD){
+            rc=1;
+            for(unsigned int j=2;j<r.len;++j)if(r.bytes[j]!=0){rc=-EINVAL;break;}
+            if(rc==1)wireless_power_telemetry_read(pending);
+#endif
         }else {
 #ifdef NRF54LM20A_WIRELESS_DFU
         if(r.bytes[0]==0xfa && r.bytes[1]==0x01){
