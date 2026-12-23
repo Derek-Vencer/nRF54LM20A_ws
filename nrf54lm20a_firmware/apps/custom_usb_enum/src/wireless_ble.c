@@ -32,6 +32,8 @@ static bool initialized,pending,disconnect_requested;
 static bool identity_wait,awaiting_pair;
 static int64_t identity_deadline;
 static int expected_bonds;
+static unsigned int expected_channel_bonds[BT_CHANNELS];
+static bt_addr_le_t previous_identities[CONFIG_BT_ID_MAX];
 static int pair_candidate=-1;
 static int64_t pair_persist_deadline;
 static uint8_t requested_channel;
@@ -144,6 +146,7 @@ static void pairing_failed(struct bt_conn *c,enum bt_security_err reason)
 static struct bt_conn_auth_info_cb pairing_cb={
     .pairing_complete=pairing_complete,.pairing_failed=pairing_failed
 };
+static int channel_bond_snapshot(unsigned int counts[BT_CHANNELS]);
 static int identities(void)
 {
     bt_addr_le_t addresses[CONFIG_BT_ID_MAX];
@@ -177,7 +180,9 @@ int wireless_ble_init(void)
     if(!rc){
         int saved=bt_settings_shared_count_bonds();
         printk("[BT] STORED_BONDS=%d\n",saved);
-        if(saved<0||saved>(int)BT_CHANNELS)rc=saved<0?saved:-EIO;
+        unsigned int counts[BT_CHANNELS];
+        int live=channel_bond_snapshot(counts);
+        if(saved<0||live!=saved)rc=saved<0?saved:-EIO;
     }
     initialized=!rc;
     printk("[BT] INIT rc=%d channels=%u\n",rc,initialized?BT_CHANNELS:0u);
@@ -192,6 +197,38 @@ static void bond_entry(const struct bt_bond_info *info,void *data)
 }
 static void count_only(const struct bt_bond_info *info,void *data)
 { ARG_UNUSED(info);++((struct bond_list *)data)->count; }
+/* Product policy: exactly zero or one bond per channel. No default-ID bond. */
+static int channel_bond_snapshot(unsigned int counts[BT_CHANNELS])
+{
+    struct bond_list entry={0};
+    bt_foreach_bond(BT_ID_DEFAULT,count_only,&entry);
+    if(entry.count)return -EIO;
+    int total=0;
+    for(uint8_t id=1;id<=BT_CHANNELS;++id){
+        entry.count=0;
+        bt_foreach_bond(id,count_only,&entry);
+        if(entry.count>1u)return -EIO;
+        counts[id-1u]=entry.count;
+        total+=(int)entry.count;
+    }
+    return total;
+}
+static bool channel_bonds_match(uint8_t channel,bool paired)
+{
+    unsigned int live[BT_CHANNELS];
+    int total=channel_bond_snapshot(live);
+    if(channel>=BT_CHANNELS||total!=expected_bonds+(paired?1:0))return false;
+    return wl_ch_bond_scope_matches(expected_channel_bonds,live,channel,paired);
+}
+static bool identity_scope_matches(const bt_addr_le_t *live,size_t count,uint8_t id)
+{
+    if(count!=CONFIG_BT_ID_MAX||!id||id>BT_CHANNELS)return false;
+    for(size_t i=0;i<count;++i){
+        bool same=bt_addr_le_cmp(&live[i],&previous_identities[i])==0;
+        if(same==(i==id))return false;
+    }
+    return live[id].type==BT_ADDR_LE_RANDOM&&(live[id].a.val[5]&0xc0u)==0xc0u;
+}
 static int start_adv(uint8_t id,bool pair)
 {
     if(!id||id>BT_CHANNELS)return -EINVAL;
@@ -278,12 +315,14 @@ void wireless_ble_service(void)
             /* bt_id_reset clears only this identity's bonds, and generates
              * a new static random identity. Never use BT_ID_DEFAULT. */
             int saved=bt_settings_shared_count_bonds();
-            struct bond_list old={0};
-            bt_foreach_bond(id,count_only,&old);
-            if(saved<0||old.count>(unsigned int)saved)rc=-EIO;
+            int live=channel_bond_snapshot(expected_channel_bonds);
+            size_t identity_count=ARRAY_SIZE(previous_identities);
+            bt_id_get(previous_identities,&identity_count);
+            if(saved<0||live!=saved||identity_count!=ARRAY_SIZE(previous_identities))rc=-EIO;
             else{
-                expected_bonds=saved-(int)old.count;
-                printk("[BT] RESET BT%u saved=%d selected=%u expect=%d\n",(unsigned)id,saved,old.count,expected_bonds);
+                unsigned int old=expected_channel_bonds[id-1u];
+                expected_bonds=saved-(int)old;
+                printk("[BT] RESET BT%u saved=%d selected=%u expect=%d\n",(unsigned)id,saved,old,expected_bonds);
                 int next=bt_id_reset(id,NULL,NULL);
                 rc=next==id?0:next<0?next:-EIO;
             }
@@ -307,12 +346,15 @@ void wireless_ble_service(void)
         int len=bt_settings_shared_read("bt/id",(uint8_t *)stored,sizeof(stored));
         if(count>0&&count<=ARRAY_SIZE(live)&&len==(int)(count*sizeof(live[0]))&&
            !memcmp(live,stored,(size_t)len)&&bt_settings_shared_healthy()&&
-           bt_settings_shared_count_bonds()==expected_bonds){
+           bt_settings_shared_count_bonds()==expected_bonds&&
+           channel_bonds_match(requested_channel,false)&&
+           identity_scope_matches(live,count,requested_channel+1u)){
             identity_wait=false;
             atomic_set(&pairing,1);
             awaiting_pair=true;
+            retry_at=k_uptime_get()+1000;
+            atomic_set(&selected_id,requested_channel+1u);
             int rc=start_adv(requested_channel+1u,true);
-            if(rc){atomic_clear(&pairing);atomic_set(&selected_id,0);awaiting_pair=false;}
             printk("[BT] PAIR BT%u rc=%d\n",requested_channel+1u,rc);
         }else if(k_uptime_get()>=identity_deadline){
             identity_wait=false;
@@ -320,13 +362,17 @@ void wireless_ble_service(void)
         }
         return;
     }
-    /* Reconnect bonded channel only. Never retry a failed open pairing. */
-    if(!atomic_get(&enabled)||awaiting_pair||atomic_get(&pairing)||atomic_get(&advertising)||
+    /* Retry a failed connection in the same explicit pairing window only.
+     * Do not regenerate the identity. The channel policy cancels at timeout. */
+    if(!atomic_get(&enabled)||atomic_get(&advertising)||
        !atomic_get(&selected_id)||k_uptime_get()<retry_at)return;
+    bool pair=awaiting_pair&&atomic_get(&pairing);
+    if(awaiting_pair&&!pair)return; /* bond persistence in progress */
     struct bt_conn *c=peer_get();
     if(c){bt_conn_unref(c);return;}
     retry_at=k_uptime_get()+1000;
-    (void)start_adv((uint8_t)atomic_get(&selected_id),false);
+    int rc=start_adv((uint8_t)atomic_get(&selected_id),pair);
+    if(pair)printk("[BT] PAIR_RETRY BT%d rc=%d\n",(int)atomic_get(&selected_id),rc);
 }
 bool wireless_ble_available(void){return initialized&&bt_settings_shared_healthy();}
 bool wireless_ble_ready(void)
@@ -344,7 +390,8 @@ int wireless_ble_pair_success(void)
         pair_candidate=channel;pair_persist_deadline=k_uptime_get()+3000;
     }
     if(pair_candidate>=0){
-        if(bt_settings_shared_healthy()&&bt_settings_shared_count_bonds()==expected_bonds+1){
+        if(bt_settings_shared_healthy()&&bt_settings_shared_count_bonds()==expected_bonds+1&&
+           channel_bonds_match((uint8_t)pair_candidate,true)){
             channel=pair_candidate;pair_candidate=-1;awaiting_pair=false;
             printk("[BT] PAIR_PERSIST_OK BT%d total=%d\n",channel+1,expected_bonds+1);
             atomic_inc(&link_epoch);return channel;

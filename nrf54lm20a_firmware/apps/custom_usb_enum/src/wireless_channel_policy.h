@@ -91,4 +91,16 @@ static inline bool wl_ch_led_on(const struct wl_ch_policy *p,uint32_t now)
     uint32_t half=p->indicator==WL_CH_PAIR_FLASH?WL_CH_PAIR_HALF_MS:WL_CH_SWITCH_HALF_MS;
     return age<limit && (age/half)%2u==0;
 }
+/* Compare the live per-identity bond counts after scoped reset or pairing.
+ * Each BT channel permits one peer, RF and default identity are excluded. */
+static inline bool wl_ch_bond_scope_matches(const unsigned int before[WL_CH_RF],
+    const unsigned int live[WL_CH_RF],uint8_t channel,bool paired)
+{
+    if(channel>=WL_CH_RF)return false;
+    for(unsigned int i=0;i<WL_CH_RF;++i){
+        if(before[i]>1u||live[i]>1u)return false;
+        if(live[i]!=(i==channel?(paired?1u:0u):before[i]))return false;
+    }
+    return true;
+}
 #endif

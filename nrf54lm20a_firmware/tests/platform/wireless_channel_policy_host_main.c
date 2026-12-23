@@ -38,6 +38,18 @@ int main(void)
     assert(wl_ch_edge(&p,0,0,0,true,UINT32_MAX-99u)==WL_CH_NONE);
     assert(wl_ch_tick(&p,4899)==WL_CH_NONE);
     assert(wl_ch_tick(&p,4900)==WL_CH_PAIR);
-    puts("[WIRELESS_CHANNEL_POLICY_SELFTEST] PASS USB gate, physical remap, 5s hold, 50ms blink, 3 flashes, RF reserve, completion, timeout, wrap");
+    const unsigned int before[WL_CH_RF]={1,1,0,1};
+    const unsigned int reset[WL_CH_RF]={1,0,0,1};
+    const unsigned int wrong_reset[WL_CH_RF]={0,1,0,1};
+    const unsigned int paired[WL_CH_RF]={1,1,0,1};
+    const unsigned int wrong_pair[WL_CH_RF]={1,0,1,1};
+    const unsigned int duplicate[WL_CH_RF]={1,2,0,1};
+    assert(wl_ch_bond_scope_matches(before,reset,1,false));
+    assert(!wl_ch_bond_scope_matches(before,wrong_reset,1,false));
+    assert(wl_ch_bond_scope_matches(before,paired,1,true));
+    assert(!wl_ch_bond_scope_matches(before,wrong_pair,1,true));
+    assert(!wl_ch_bond_scope_matches(before,duplicate,1,true));
+    assert(!wl_ch_bond_scope_matches(before,paired,WL_CH_RF,true));
+    puts("[WIRELESS_CHANNEL_POLICY_SELFTEST] PASS USB gate, physical remap, 5s hold, 50ms blink, 3 flashes, RF reserve, completion, timeout, wrap, scoped bond counts");
     return 0;
 }
