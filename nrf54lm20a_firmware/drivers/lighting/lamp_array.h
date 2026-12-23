@@ -10,14 +10,16 @@
 #define LAMP_RANGE 5u
 #define LAMP_CONTROL 6u
 #define LAMP_SLOTS 8u
-#define LAMP_INTERVAL_US 200000u
+#define LAMP_INTERVAL_US 33333u
+#define LAMP_LATENCY_US 33333u
 #define LAMP_WIDTH_UM 450000u
-#define LAMP_HEIGHT_UM 144835u
+#define LAMP_HEIGHT_UM ((LAMP_WIDTH_UM * RGB_GLOBAL_Y_MAX + RGB_GLOBAL_X_MAX - 1u) / RGB_GLOBAL_X_MAX)
 struct lamp_position {uint8_t chip,group,sw;};
 struct lamp_array {
     struct lamp_position pos[RGB_PHYSICAL_COUNT];
     uint16_t count,selected;
     bool host;
+    uint32_t frame_seq;
     struct fx_image staging,frame;
 };
 extern const uint8_t lamp_descriptor[];

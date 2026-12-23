@@ -509,7 +509,12 @@ static void worker(void *a,void *b,void *c)
             /* Three short white pulses only after successful factory reset,
              * with the same final aggregate current limiter as ordinary FX. */
             uint32_t notice_age=now-notice_at;
-            if(notice&&notice_age<1200u){
+            /* Host frames are complete, already rendered; skip native pixel work.
+             * Phase, event expiry and factory notice still track elapsed time. */
+            bool host_frame=lamp_usb_snapshot(&desired);
+            if(host_frame){
+                if(notice&&notice_age>=1200u){notice=false;phase=0;phase_at=now;}
+            }else if(notice&&notice_age<1200u){
                 struct fx_config white={FX_STATIC,7,80,255,255,255,cfg.fps,cfg.fast,8000};
                 fx_render_phase(&desired,&snapshot,&ripples,&white,now,0,
                     notice_age%400u<200u?80u*256u:0);
@@ -520,13 +525,13 @@ static void worker(void *a,void *b,void *c)
                  * Keypress speed is captured per event; it never changes cfg. */
                 if(key_on)fx_keypress_mix(&desired,&snapshot,&key_bank,now);
             }
-            if(!general_on&&!notice)memset(&desired,0,sizeof(desired));
+            if(!host_frame&&!general_on&&!notice)memset(&desired,0,sizeof(desired));
             /* Windows replaces background only; protected lock pixels are applied last. */
-            (void)lamp_usb_snapshot(&desired);
             bool limited=fx_lock_overlay(&desired,lock_frame);
             rc=flush(first);if(rc)break;
             int64_t duration=k_uptime_get()-begin;
-            unsigned int interval=(1000u+cfg.fps-1u)/cfg.fps;
+            unsigned int fps=host_frame?30u:cfg.fps;
+            unsigned int interval=(1000u+fps-1u)/fps;
             ++stat_count;stat_ms+=(uint32_t)duration;stat_max=MAX(stat_max,(uint32_t)duration);
             uint32_t window=k_uptime_get_32()-stats_at;
             k=k_spin_lock(&guard);
@@ -548,9 +553,9 @@ static void worker(void *a,void *b,void *c)
             }
             first=false;
             /* Absolute deadlines with fractional ms accumulation; skip late slots. */
-            if(old_fps!=cfg.fps){old_fps=cfg.fps;due=begin;frac=0;}
-            due+=1000u/cfg.fps;frac+=1000u%cfg.fps;
-            if(frac>=cfg.fps){++due;frac-=cfg.fps;}
+            if(host_frame||old_fps!=fps){old_fps=fps;due=begin;frac=0;}
+            due+=1000u/fps;frac+=1000u%fps;
+            if(frac>=fps){++due;frac-=fps;}
             int64_t end=k_uptime_get();
             if(due<=end){due=end+1;frac=0;}
             k_sem_take(&wake,K_MSEC(due-end));

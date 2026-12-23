@@ -53,9 +53,12 @@ static int set(const struct device *d,uint8_t type,uint8_t id,uint16_t len,const
     k_spinlock_key_t k=k_spin_lock(&guard);
     /* Attribute enumeration is allowed independently of keyboard mode.
      * Reject lighting ownership/update outside a live keyboard session. */
+    bool was_host=lamp.host;
+    uint32_t seq=lamp.frame_seq;
     int rc=(id==LAMP_REQUEST||(ready&&allowed))?lamp_set(&lamp,id,len,buf):-EBUSY;
+    bool changed=was_host!=lamp.host||seq!=lamp.frame_seq;
     k_spin_unlock(&guard,k);
-    if(!rc&&id!=LAMP_REQUEST)rgb_fx_host_changed();
+    if(!rc&&changed)rgb_fx_host_changed();
     return rc;
 }
 static const struct hid_device_ops ops={.iface_ready=iface,.get_report=get,.set_report=set};

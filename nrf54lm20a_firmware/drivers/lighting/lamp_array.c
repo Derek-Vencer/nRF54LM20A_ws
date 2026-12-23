@@ -37,6 +37,15 @@ void lamp_reset(struct lamp_array *a)
     a->host=false;a->selected=0;
     memset(&a->staging,0,sizeof(a->staging));memset(&a->frame,0,sizeof(a->frame));
 }
+static const struct rgb_physical_position *position(struct lamp_position l)
+{
+    return &rgb_physical_map[l.chip][l.group][l.sw];
+}
+static bool before(struct lamp_position a,struct lamp_position b)
+{
+    const struct rgb_physical_position *p=position(a),*q=position(b);
+    return p->y<q->y||(p->y==q->y&&p->x<q->x);
+}
 bool lamp_init(struct lamp_array *a)
 {
     memset(a,0,sizeof(*a));
@@ -44,7 +53,14 @@ bool lamp_init(struct lamp_array *a)
         for(unsigned w=0;w<FX_SWITCHES;++w){
             if(!rgb_physical_map[i][g][w].position_valid)continue;
             if(a->count>=RGB_PHYSICAL_COUNT)return false;
-            a->pos[a->count++]=(struct lamp_position){i,g,w};
+            /* LampIds follow top-view Y then X, independent of driver wiring.
+             * Stable insertion ordering preserves chip/group/switch on ties. */
+            struct lamp_position l={i,g,w};
+            unsigned j=a->count++;
+            while(j&&before(l,a->pos[j-1u])){
+                a->pos[j]=a->pos[j-1u];--j;
+            }
+            a->pos[j]=l;
         }
     return a->count==RGB_PHYSICAL_COUNT;
 }
@@ -63,8 +79,8 @@ int lamp_get(struct lamp_array *a,uint8_t id,uint16_t len,uint8_t *buf)
         const struct rgb_physical_position *p=&rgb_physical_map[l.chip][l.group][l.sw];
         put16(buf+1,a->selected);
         put32(buf+3,(uint32_t)p->x*LAMP_WIDTH_UM/RGB_GLOBAL_X_MAX);
-        put32(buf+7,(uint32_t)p->y*LAMP_HEIGHT_UM/RGB_GLOBAL_Y_MAX);
-        put32(buf+15,LAMP_INTERVAL_US);put32(buf+19,p->trigger_valid?1u:2u);
+        put32(buf+7,(uint32_t)p->y*LAMP_WIDTH_UM/RGB_GLOBAL_X_MAX);
+        put32(buf+15,LAMP_LATENCY_US);put32(buf+19,p->trigger_valid?1u:2u);
         memset(buf+23,255,4);buf[27]=1; /* no fixed InputBinding: users can remap */
         a->selected=(uint16_t)((a->selected+1u)%a->count);
     }else buf[1]=!a->host;
@@ -103,6 +119,6 @@ int lamp_set(struct lamp_array *a,uint8_t id,uint16_t len,const uint8_t *buf)
         if(flags>1||start>end||end>=a->count)return -EINVAL;
         for(unsigned i=start;i<=end;++i)pixel(a,i,buf+5);
     }
-    if(flags&1u)a->frame=a->staging;
+    if(flags&1u){a->frame=a->staging;++a->frame_seq;}
     return 0;
 }
