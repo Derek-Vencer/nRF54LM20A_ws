@@ -4,6 +4,13 @@
 #include <stdio.h>
 int main(void){
     const uint8_t valid[]={0xfa,3,'N','V',1},legacy[]={0xfa,3,0,0,0};
+    const uint8_t probe[]={0xfa,3,'N','V',0};
+    assert(factory_probe_request(probe,sizeof(probe)));
+    assert(!factory_probe_request(valid,sizeof(valid)));
+    assert(!factory_probe_request(probe,4));
+    assert(!factory_probe_request(legacy,sizeof(legacy)));
+    assert(!factory_probe_request(NULL,0));
+    assert(factory_request_status(probe,sizeof(probe),true,true)==-EINVAL);
     assert(factory_request_status(valid,sizeof(valid),true,true)==0);
     assert(factory_request_status(valid,sizeof(valid),false,true)==-EBUSY);
     assert(factory_request_status(valid,sizeof(valid),true,false)==-EBUSY);

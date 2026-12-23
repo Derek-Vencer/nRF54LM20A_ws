@@ -16,6 +16,7 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/usb/class/usbd_hid.h>
@@ -40,6 +41,7 @@ static uint32_t generation;
 static bool ready;
 static struct k_spinlock lock;
 static atomic_t busy, fault, received, dropped, accepted, rejected, sent, completed, retry;
+static atomic_t fr_rx,fr_queue,fr_drop,fr_run,fr_reply,fr_submit,fr_done,fr_inflight,fr_rc,fr_tx_rc,fr_lost,fr_op,fr_result;
 UDC_STATIC_BUF_DEFINE(tx, RAW_API_SIZE);
 static uint8_t pending[RAW_API_SIZE];
 static uint32_t pending_generation;
@@ -66,15 +68,17 @@ static void iface(const struct device *d,bool active)
 }
 static int enqueue(uint16_t len,const uint8_t *buf)
 {
-    if(!buf||len<2||len>RAW_API_SIZE){atomic_inc(&dropped);return -EINVAL;}
+    bool factory=buf&&len>=2&&buf[0]==0xfa&&buf[1]==3;
+    if(factory)atomic_inc(&fr_rx);
+    if(!buf||len<2||len>RAW_API_SIZE){atomic_inc(&dropped);if(factory)atomic_inc(&fr_drop);return -EINVAL;}
     k_spinlock_key_t key=k_spin_lock(&lock);
     if(!ready||count==RX_DEPTH||atomic_get(&fault)){
-        k_spin_unlock(&lock,key);atomic_inc(&dropped);return -EBUSY;
+        k_spin_unlock(&lock,key);atomic_inc(&dropped);if(factory)atomic_inc(&fr_drop);return -EBUSY;
     }
     struct request *r=&rx[(head+count)%RX_DEPTH];
     r->generation=generation;r->len=(uint8_t)len;
     memset(r->bytes,0,sizeof(r->bytes));memcpy(r->bytes,buf,len);
-    ++count;atomic_inc(&received);
+    ++count;atomic_inc(&received);if(factory)atomic_inc(&fr_queue);
     k_spin_unlock(&lock,key);return 0;
 }
 static bool pop(struct request *r)
@@ -105,7 +109,9 @@ static void output(const struct device *d,uint16_t len,const uint8_t *const buf)
 static void done(const struct device *d,const uint8_t *const buf)
 {
     ARG_UNUSED(d);
-    if(buf!=tx||!atomic_cas(&busy,1,0)){atomic_set(&fault,1);return;}
+    if(buf!=tx||!atomic_get(&busy)){atomic_set(&fault,1);return;}
+    if(atomic_set(&fr_inflight,0))atomic_inc(&fr_done);
+    if(!atomic_cas(&busy,1,0)){atomic_set(&fault,1);return;}
     atomic_inc(&completed);
 }
 static const struct hid_device_ops ops={
@@ -122,7 +128,7 @@ void raw_api_hid_service(bool active)
     bool rdy;
     uint32_t g=snapshot(&rdy);
     if(pending_valid&&(!active||!rdy||g!=pending_generation)){
-        if(pending_factory)printk("[FACTORY] TX_DROP link/epoch changed\n");
+        if(pending_factory){atomic_inc(&fr_lost);printk("[FACTORY] TX_DROP link/epoch changed\n");}
         pending_valid=false;pending_factory=false;
     }
     if(!active||!rdy||atomic_get(&fault))return;
@@ -132,6 +138,8 @@ void raw_api_hid_service(bool active)
         struct request r;
         if(!pop(&r))break;
         if(r.generation!=snapshot(&rdy)||!rdy)continue;
+        bool factory=r.bytes[0]==0xfa&&r.bytes[1]==3;
+        if(factory){atomic_inc(&fr_run);atomic_set(&fr_op,r.bytes[4]);}
         int rc;
         /* Read-only explicit SKU/capability marker. Independent of cached USB strings. */
         if(r.bytes[0]==0xfa && r.bytes[1]==0x02){
@@ -147,6 +155,9 @@ void raw_api_hid_service(bool active)
 #endif
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
             pending[8]=1; /* BT1..BT4/RF remap support */
+#endif
+#if NRF54LM20A_KEYMAP_STORAGE && !defined(NRF54LM20A_WIRELESS_DFU)
+            pending[9]=1; /* read-only FA 03 NV 00 preflight */
 #endif
             rc=1;
 #ifdef NRF54LM20A_WIRELESS_POWER_LAB
@@ -168,6 +179,7 @@ void raw_api_hid_service(bool active)
         rc=km_lab_api(r.bytes,r.len,pending);
 #endif
         }
+        if(factory)atomic_set(&fr_rc,rc);
         if(rc<0){
             atomic_inc(&rejected);
             nrf54lm20a_usb_debug_printf("[API] reject cmd=%02x rc=%d",r.bytes[1],rc);
@@ -175,28 +187,39 @@ void raw_api_hid_service(bool active)
             atomic_inc(&accepted);
             if(rc==1){
                 pending_valid=true;pending_generation=r.generation;
-                pending_factory=r.bytes[0]==0xfa&&r.bytes[1]==0x03;
+                pending_factory=factory;
+                if(factory){atomic_inc(&fr_reply);atomic_set(&fr_result,(int32_t)sys_get_le32(&pending[16]));}
             }
         }
     }
     if(!pending_valid||!atomic_cas(&busy,0,1))return;
     if(snapshot(&rdy)!=pending_generation||!rdy){
-        if(pending_factory)printk("[FACTORY] TX_DROP generation changed\n");
+        if(pending_factory){atomic_inc(&fr_lost);printk("[FACTORY] TX_DROP generation changed\n");}
         atomic_clear(&busy);pending_valid=false;pending_factory=false;return;
     }
     memcpy(tx,pending,RAW_API_SIZE);
+    atomic_set(&fr_inflight,pending_factory);
     int rc=hid_device_submit_report(dev_api,RAW_API_SIZE,tx);
-    if(rc){atomic_clear(&busy);atomic_inc(&retry);return;}
-    if(pending_factory)printk("[FACTORY] TX_SUBMIT_OK\n");
+    if(pending_factory)atomic_set(&fr_tx_rc,rc);
+    if(rc){atomic_clear(&fr_inflight);atomic_clear(&busy);atomic_inc(&retry);return;}
+    if(pending_factory){atomic_inc(&fr_submit);printk("[FACTORY] TX_SUBMIT_OK\n");}
     pending_valid=false;pending_factory=false;atomic_inc(&sent);
 }
 void raw_api_hid_status(void)
 {
-    nrf54lm20a_usb_debug_printf("[API] rx=%u ok=%u reject=%u drop=%u tx=%u cb=%u retry=%u fault=%d",
+    printk("[RAW_API] rx=%u ok=%u reject=%u drop=%u tx=%u cb=%u retry=%u fault=%d\n",
         (unsigned int)atomic_get(&received),(unsigned int)atomic_get(&accepted),
         (unsigned int)atomic_get(&rejected),(unsigned int)atomic_get(&dropped),
         (unsigned int)atomic_get(&sent),(unsigned int)atomic_get(&completed),
         (unsigned int)atomic_get(&retry),(int)atomic_get(&fault));
+    {
+        printk("[FACTORY_STAT] rx=%d queue=%d drop=%d run=%d reply=%d rc=%d\n",
+            (int)atomic_get(&fr_rx),(int)atomic_get(&fr_queue),(int)atomic_get(&fr_drop),
+            (int)atomic_get(&fr_run),(int)atomic_get(&fr_reply),(int)atomic_get(&fr_rc));
+        printk("[FACTORY_TX] submit=%d done=%d lost=%d rc=%d busy=%d op=%d result=%d\n",
+            (int)atomic_get(&fr_submit),(int)atomic_get(&fr_done),(int)atomic_get(&fr_lost),
+            (int)atomic_get(&fr_tx_rc),(int)atomic_get(&busy),(int)atomic_get(&fr_op),(int)atomic_get(&fr_result));
+    }
 }
 
 bool raw_api_hid_tx_idle(void)

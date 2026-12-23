@@ -587,11 +587,13 @@ int km_lab_api(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE])
         /* Always return NV status, including DFU/pause rejection. Never
          * fall through to the generic negative-return/drop path. */
         bool allowed=factory_allowed(),idle=storage_idle();
-        int result=factory_request_status(q,len,allowed,idle);
-        printk("[FACTORY] REQUEST allowed=%u idle=%u rc=%d\n",
-            (unsigned)allowed,(unsigned)idle,result);
-        if(!result)result=perform_factory_reset();
+        bool probe=factory_probe_request(q,len);
+        int result=probe?(allowed&&idle?0:-EBUSY):factory_request_status(q,len,allowed,idle);
+        printk("[FACTORY] %s allowed=%u idle=%u rc=%d\n",
+            probe?"PROBE":"REQUEST",(unsigned)allowed,(unsigned)idle,result);
+        if(!result&&!probe)result=perform_factory_reset();
         km_nv_reply(&keymap,result,out);
+        if(probe){out[0]='F';out[1]='P';} /* distinct read-only preflight reply */
         printk("[FACTORY] REPLY rc=%d\n",result);
         return 1;
     }

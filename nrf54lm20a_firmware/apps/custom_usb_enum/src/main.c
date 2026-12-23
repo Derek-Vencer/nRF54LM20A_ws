@@ -919,11 +919,11 @@ int main(void)
             nrf54lm20a_encoder_gpio_status();
 #endif
 #if NRF54LM20A_KEYMAP_HID
-#if NRF54LM20A_RAW_API
-            raw_api_hid_status();
-#endif
             km_lab_status();
 #endif
+#endif
+#if NRF54LM20A_RAW_API
+            raw_api_hid_status();
 #endif
             next_log = now + 2000;
         }
