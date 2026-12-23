@@ -1,4 +1,4 @@
-"""Read-only battery recorder for nRF54LM20A Keyboard Test v0.1.34."""
+"""Read-only battery recorder for nRF54LM20A Keyboard Test v0.1.35."""
 import csv
 import datetime as dt
 import re
@@ -10,10 +10,35 @@ from tkinter import ttk, filedialog, messagebox
 FIELDS = ("u8v", "u8i", "u6v", "u6i", "vbus", "ibus")
 INTERVALS = (1, 5, 10, 30, 60)
 MODES = ("USB Charging", "USB Non-charging", "Wireless Discharge")
-PAIRS = {"Battery (U8)": ("u8v", "u8i"), "Charger (U6)": ("u6v", "u6i"),
+AUTO = "Auto Detect"
+COMBINED = "USB VIN + Battery (U8)"
+COMBINED_U6 = "USB VIN + Charger (U6)"
+VOLTAGE_LIMITS = (0.0, 5.5)
+PAIRS = {COMBINED: ("u8v", "u8i"), COMBINED_U6: ("u6v", "u6i"),
+         "Battery (U8)": ("u8v", "u8i"), "Charger (U6)": ("u6v", "u6i"),
          "USB input (U6)": ("vbus", "ibus")}
 PATTERN = re.compile(r"\[POWER_SAMPLE\] t=(\d+) mode=(USB|WIRELESS_USB|BATTERY_REQUEST) ext=([01]) chg=([01]) "
                      r"u8v=(\d+) u8i=(-?\d+) u6v=(-?\d+) u6i=(-?\d+) vbus=(-?\d+) ibus=(-?\d+) adc_t=(\d+) valid=([0-9a-fA-F]{2})(?![0-9a-fA-F])")
+
+def view_category(view, rows):
+    return (rows[-1]["category"] if rows else MODES[1]) if view == AUTO else view
+
+def chart_series(channel):
+    v, i = PAIRS[channel]
+    if channel in (COMBINED, COMBINED_U6):
+        sensor = "U8" if channel == COMBINED else "U6"
+        return (("vbus", "USB VIN (U6)", "#68dfae"), (v, f"Battery voltage ({sensor})", "#55b5ff")), (i, f"Battery current ({sensor})", "#f18b54")
+    if channel == "USB input (U6)":
+        return ((v, "USB VIN (U6)", "#68dfae"),), (i, "USB input current (U6)", "#f18b54")
+    return ((v, "Battery voltage", "#55b5ff"),), (i, "Battery current" if channel == "Battery (U8)" else "Charge current", "#f18b54")
+
+def configure_chart_axes(left, right):
+    left.set_yticks([n / 2 for n in range(12)])
+    left.set_ylim(*VOLTAGE_LIMITS)
+    left.yaxis.set_label_position("left")
+    left.yaxis.tick_left()
+    right.yaxis.set_label_position("right")
+    right.yaxis.tick_right()
 
 def decode(line):
     m = PATTERN.search(line)
@@ -101,8 +126,10 @@ class BatteryRecorder:
         self.dirty = True
         self.source = tk.StringVar(value="DEMO (simulated)" if demo else "USB HID")
         self.interval = tk.StringVar(value="5")
-        self.mode = tk.StringVar(value=MODES[0])
-        self.measure = tk.StringVar(value="Battery (U8)")
+        self.mode = tk.StringVar(value=AUTO)
+        self.measure = tk.StringVar(value=COMBINED)
+        self.usb_measure = COMBINED
+        self.was_wireless = False
         self.status = tk.StringVar(value="Ready. Firmware v0.3.0.28+ required.")
         self.metrics = tk.StringVar(value="Voltage --   Current --   Power --")
         self.summary = tk.StringVar(value="No data")
@@ -122,9 +149,9 @@ class BatteryRecorder:
         graph_controls = ttk.Frame(parent, padding=(14, 4))
         graph_controls.pack(fill="x")
         ttk.Label(graph_controls, text="View").pack(side="left")
-        self.modebox = ttk.Combobox(graph_controls, textvariable=self.mode, values=MODES, state="readonly", width=23)
+        self.modebox = ttk.Combobox(graph_controls, textvariable=self.mode, values=(AUTO, *MODES), state="readonly", width=23)
         self.modebox.pack(side="left", padx=6)
-        self.pairbox = ttk.Combobox(graph_controls, textvariable=self.measure, values=tuple(PAIRS), state="readonly", width=19)
+        self.pairbox = ttk.Combobox(graph_controls, textvariable=self.measure, values=tuple(PAIRS), state="readonly", width=25)
         self.pairbox.pack(side="left", padx=6)
         self.modebox.bind("<<ComboboxSelected>>", self.on_mode)
         self.pairbox.bind("<<ComboboxSelected>>", lambda _: self.redraw())
@@ -148,11 +175,19 @@ class BatteryRecorder:
         self.redraw()
         root.after(250, self.tick)
     def on_mode(self, _=None):
-        wireless = self.mode.get() == MODES[2]
-        self.pairbox.configure(values=("Battery (U8)",) if wireless else tuple(PAIRS))
-        if wireless:
-            self.measure.set("Battery (U8)")
         self.redraw()
+    def sync_measurement(self, category):
+        wireless = category == MODES[2]
+        if wireless and not self.was_wireless:
+            self.usb_measure = self.measure.get()
+        if wireless:
+            self.pairbox.configure(values=("Battery (U8)",))
+            self.measure.set("Battery (U8)")
+        else:
+            self.pairbox.configure(values=tuple(PAIRS))
+            if self.was_wireless:
+                self.measure.set(self.usb_measure)
+        self.was_wireless = wireless
     def choose_file(self):
         if self.running:
             messagebox.showinfo("Battery recorder", "Stop recording before changing source.", parent=self.root)
@@ -212,7 +247,7 @@ class BatteryRecorder:
             return
         if self.store.append(decode(line), source):
             self.dirty = True
-            self.status.set(f"Recording: {len(self.store.rows)} samples | {source}")
+            self.status.set(f"Recording: {len(self.store.rows)} samples | {source} | {self.store.rows[-1]['category']}")
     def usb_disconnected(self):
         if self.running and self.source.get() == 'USB HID':
             self.store.boundary()
@@ -238,18 +273,28 @@ class BatteryRecorder:
             self.redraw()
         self.root.after(250, self.tick)
     def rows(self):
-        return [r for r in self.store.rows if r["category"] == self.mode.get()]
+        return [r for r in self.store.rows if r["category"] == view_category(self.mode.get(), self.store.rows)]
     def redraw(self):
         self.dirty = False
+        category = view_category(self.mode.get(), self.store.rows)
+        self.sync_measurement(category)
         rows = self.rows()
         v, i = PAIRS[self.measure.get()]
+        combined = self.measure.get() in (COMBINED, COMBINED_U6)
         if rows:
             r = rows[-1]
             a, b = r[v], r[i]
             power = "--" if a is None or b is None else f"{a*b/1e6:+.3f} W"
-            self.metrics.set(f"Voltage {'--' if a is None else f'{a/1000:.3f} V'}     Current {'--' if b is None else f'{b:+d} mA'}     Power {power}")
+            vin = r["vbus"]
+            voltage = "--" if a is None else f"{a/1000:.3f} V"
+            current = "--" if b is None else f"{b:+d} mA"
+            if combined:
+                vin_text = "--" if vin is None else f"{vin/1000:.3f} V"
+                self.metrics.set(f"USB VIN {vin_text}    Battery {voltage}    Battery current {current}    Power {power}")
+            else:
+                self.metrics.set(f"Voltage {voltage}     Current {current}     Power {power}")
         else:
-            self.metrics.set("Voltage --     Current --     Power --")
+            self.metrics.set("USB VIN --    Battery --    Battery current --" if combined else "Voltage --    Current --    Power --")
         vs = [r[v] for r in rows if r[v] is not None]
         cs = [r[i] for r in rows if r[i] is not None]
         stats = lambda a: "--" if not a else f"{min(a):.0f} / {sum(a)/len(a):.1f} / {max(a):.0f}"
@@ -270,21 +315,29 @@ class BatteryRecorder:
             ax.set_facecolor("#142233")
             ax.tick_params(colors="#c6d6e5")
             for spine in ax.spines.values():spine.set_color("#536b80")
-        xs=[]; volts=[]; amps=[]
-        prev=None
+        volt_series, current_series = chart_series(self.measure.get())
+        xs = []
+        values = {field: [] for field, _, _ in (*volt_series, current_series)}
+        prev = None
         for r in rows:
             if prev and (r["segment"]!=prev["segment"] or r["elapsed_s"]-prev["elapsed_s"]>max(r["interval_s"],prev["interval_s"])*1.5):
-                xs.append(float("nan"));volts.append(float("nan"));amps.append(float("nan"))
+                xs.append(float("nan"))
+                for samples in values.values(): samples.append(float("nan"))
             xs.append(r["elapsed_s"])
-            volts.append(float("nan") if r[v] is None else r[v]/1000)
-            amps.append(float("nan") if r[i] is None else r[i])
-            prev=r
-        self.ax.plot(xs, volts, color="#55b5ff", linewidth=1.8, marker=".", markersize=3, label="Voltage")
-        self.right.plot(xs, amps, color="#f18b54", linewidth=1.8, marker=".", markersize=3, label="Current")
-        self.ax.set_title(f"{self.mode.get()} | {self.measure.get()}", color="#c6d6e5")
+            for field, _, _ in volt_series:
+                values[field].append(float("nan") if r[field] is None else r[field]/1000)
+            field = current_series[0]
+            values[field].append(float("nan") if r[field] is None else r[field])
+            prev = r
+        for field, label, color in volt_series:
+            self.ax.plot(xs, values[field], color=color, linewidth=1.8, marker=".", markersize=3, label=label)
+        field, label, color = current_series
+        self.right.plot(xs, values[field], color=color, linewidth=1.8, marker=".", markersize=3, label=label)
+        self.ax.set_title(f"{category} | {self.measure.get()}", color="#c6d6e5")
         self.ax.set_xlabel("Elapsed time (s)", color="#c6d6e5")
         self.ax.set_ylabel("Voltage (V)", color="#55b5ff")
         self.right.set_ylabel("Current (mA)", color="#f18b54")
+        configure_chart_axes(self.ax, self.right)
         self.ax.grid(alpha=.20)
         self.ax.legend(loc="upper left"); self.right.legend(loc="upper right")
         self.figure.tight_layout()
@@ -297,7 +350,8 @@ class BatteryRecorder:
             return
         r=min(rows,key=lambda r:abs(r["elapsed_s"]-event.xdata))
         v,i=PAIRS[self.measure.get()]
-        self.status.set(f"Cursor {r['elapsed_s']:.1f}s | {r[v]} mV | {r[i]} mA | {r['mode']} | sample {r['device_ms']} ms")
+        vin = f"VIN {r['vbus']} mV | " if self.measure.get() in (COMBINED, COMBINED_U6) else ""
+        self.status.set(f"Cursor {r['elapsed_s']:.1f}s | {vin}{r[v]} mV | {r[i]} mA | {r['mode']} | sample {r['device_ms']} ms")
     def csv(self):
         path=filedialog.asksaveasfilename(parent=self.root,defaultextension=".csv",filetypes=(("CSV","*.csv"),))
         if path:
@@ -313,6 +367,13 @@ class BatteryRecorder:
 
 def selftest():
     import tempfile
+    assert VOLTAGE_LIMITS == (0.0, 5.5)
+    voltage, current = chart_series(COMBINED)
+    assert [item[0] for item in voltage] == ["vbus", "u8v"] and current[0] == "u8i"
+    assert [item[0] for item in chart_series("Battery (U8)")[0]] == ["u8v"]
+    assert [item[0] for item in chart_series(COMBINED_U6)[0]] == ["vbus", "u6v"]
+    assert chart_series(COMBINED_U6)[1][0] == "u6i"
+    assert view_category(AUTO, []) == MODES[1]
     record="[POWER_SAMPLE] t=1000 mode=USB ext=1 chg=1 u8v=4000 u8i=400 u6v=4010 u6i=390 vbus=5100 ibus=450 adc_t=1000 valid=3f"
     s=decode(record);assert s["category"]==MODES[0] and s["u8i"]==400 and s["ibus"]==450
     store=RecordStore(5);assert store.append(s,"USB HID")
@@ -321,8 +382,11 @@ def selftest():
     assert store.rows[-1]["u6i"] is None
     idle=decode(record.replace("chg=1","chg=0").replace("valid=3f","valid=37"))
     assert idle["category"]==MODES[1] and idle["u6i"] is None
+    assert view_category(AUTO, [s, idle]) == MODES[1]
+    assert view_category(MODES[0], [s, idle]) == MODES[0]
     wireless=decode(record.replace("mode=USB ext=1 chg=1","mode=BATTERY_REQUEST ext=0 chg=0").replace("u8i=400","u8i=-125"))
     assert wireless["category"]==MODES[2] and wireless["u8i"]==-125 and wireless["vbus"] is None
+    assert view_category(AUTO, [s, idle, wireless]) == MODES[2]
     assert decode(record.replace("valid=3f","valid=ff")) is None
     for interval in INTERVALS:
         test=RecordStore(interval);assert test.append(s,'USB HID')
@@ -334,4 +398,21 @@ def selftest():
         path=Path(folder)/"record.csv";store.export_csv(path)
         with path.open(encoding="utf-8-sig") as f:
             data=list(csv.DictReader(f));assert len(data)==3 and data[-1]["u8i"]=="-125"
-    print("[BATTERY_RECORDER_SELFTEST] PASS USB/RTT parser, mode routing, validity, signed current, cadence and CSV")
+    from unittest.mock import Mock
+    recorder = BatteryRecorder.__new__(BatteryRecorder)
+    recorder.store = RecordStore(1)
+    recorder.store.append(idle, "USB HID")
+    recorder.mode = Mock(); recorder.mode.get.return_value = AUTO
+    recorder.measure = Mock(); recorder.measure.get.return_value = COMBINED
+    recorder.pairbox = Mock(); recorder.metrics = Mock(); recorder.summary = Mock()
+    recorder.usb_measure = COMBINED; recorder.was_wireless = False
+    recorder.figure = Mock(); recorder.ax = Mock(); recorder.right = Mock(); recorder.plot = Mock()
+    recorder.ax.spines = {}; recorder.right.spines = {}
+    recorder.redraw()
+    assert recorder.ax.plot.call_count == 2 and recorder.right.plot.call_count == 1
+    assert recorder.ax.plot.call_args_list[0].args[1] == [5.1]
+    assert recorder.ax.plot.call_args_list[1].args[1] == [4.0]
+    assert recorder.right.plot.call_args.args[1] == [400]
+    recorder.ax.set_ylim.assert_called_once_with(0.0, 5.5)
+    recorder.right.yaxis.set_label_position.assert_called_once_with("right")
+    print("[BATTERY_RECORDER_SELFTEST] PASS USB/RTT parser, mode routing, validity, signed current, cadence, CSV, triple traces and fixed axes")
