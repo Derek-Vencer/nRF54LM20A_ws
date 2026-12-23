@@ -1,0 +1,43 @@
+#include "wireless_channel_policy.h"
+#include <assert.h>
+#include <stdio.h>
+int main(void)
+{
+    struct wl_ch_policy p;wl_ch_init(&p);
+    assert(wl_ch_edge(&p,0,2,3,true,0)==WL_CH_NONE);
+    assert(!wl_ch_indicator_active(&p));
+    assert(wl_ch_enable(&p,true)==WL_CH_NONE);
+    assert(wl_ch_edge(&p,0,2,3,true,100)==WL_CH_NONE);
+    assert(wl_ch_tick(&p,5099)==WL_CH_NONE);
+    assert(wl_ch_tick(&p,5100)==WL_CH_PAIR);
+    assert(p.selected==0&&p.led_r==2&&p.led_s==3);
+    assert(wl_ch_led_on(&p,5100)&&!wl_ch_led_on(&p,5150)&&wl_ch_led_on(&p,5200));
+    assert(wl_ch_edge(&p,0,2,3,false,5200)==WL_CH_NONE);
+    assert(!wl_ch_pair_done(&p,1)&&wl_ch_pair_done(&p,0));
+    assert(!wl_ch_indicator_active(&p));
+    assert(wl_ch_edge(&p,3,9,1,true,6000)==WL_CH_NONE);
+    assert(wl_ch_edge(&p,3,9,1,false,6200)==WL_CH_SELECT);
+    assert(p.selected==3&&p.led_r==9&&p.led_s==1);
+    for(unsigned i=0;i<6;++i)assert(wl_ch_led_on(&p,6200+i*150)==(i%2==0));
+    assert(wl_ch_tick(&p,7100)==WL_CH_NONE&&!wl_ch_indicator_active(&p));
+    assert(wl_ch_edge(&p,4,1,2,true,7200)==WL_CH_NONE);
+    assert(wl_ch_tick(&p,12200)==WL_CH_RF_RESERVED);
+    assert(p.selected==4&&p.indicator==WL_CH_FLASH_THREE);
+    assert(wl_ch_edge(&p,4,1,2,false,12300)==WL_CH_NONE);
+    assert(wl_ch_edge(&p,1,7,2,true,14000)==WL_CH_NONE);
+    assert(wl_ch_edge(&p,1,7,2,false,19000)==WL_CH_PAIR);
+    assert(wl_ch_tick(&p,78999)==WL_CH_NONE);
+    assert(wl_ch_tick(&p,79000)==WL_CH_PAIR_TIMEOUT);
+    assert(wl_ch_edge(&p,2,7,3,true,80000)==WL_CH_NONE);
+    assert(wl_ch_enable(&p,false)==WL_CH_CANCEL);
+    assert(wl_ch_tick(&p,90000)==WL_CH_NONE);
+    assert(wl_ch_edge(&p,2,7,3,false,90001)==WL_CH_NONE);
+    assert(!wl_ch_indicator_active(&p));
+    /* Millisecond wrap: exact 5s boundary must remain correct. */
+    assert(wl_ch_enable(&p,true)==WL_CH_NONE);
+    assert(wl_ch_edge(&p,0,0,0,true,UINT32_MAX-99u)==WL_CH_NONE);
+    assert(wl_ch_tick(&p,4899)==WL_CH_NONE);
+    assert(wl_ch_tick(&p,4900)==WL_CH_PAIR);
+    puts("[WIRELESS_CHANNEL_POLICY_SELFTEST] PASS USB gate, physical remap, 5s hold, 50ms blink, 3 flashes, RF reserve, completion, timeout, wrap");
+    return 0;
+}
