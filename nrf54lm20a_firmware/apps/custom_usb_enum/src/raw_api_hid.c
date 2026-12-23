@@ -66,9 +66,18 @@ static void iface(const struct device *d,bool active)
     k_spin_unlock(&lock,key);
     /* An old TX buffer remains owned until its completion callback. */
 }
+/* Keep ordinary power samples out of the factory diagnostic counters. */
+static bool is_factory_request(const uint8_t *q,size_t len)
+{
+    if(!q||len<2u||len>RAW_API_SIZE||q[0]!=0xfau||q[1]!=3u)return false;
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+    if(power_telemetry_request(q,len))return false;
+#endif
+    return true;
+}
 static int enqueue(uint16_t len,const uint8_t *buf)
 {
-    bool factory=buf&&len>=2&&buf[0]==0xfa&&buf[1]==3;
+    bool factory=is_factory_request(buf,len);
     if(factory)atomic_inc(&fr_rx);
     if(!buf||len<2||len>RAW_API_SIZE){atomic_inc(&dropped);if(factory)atomic_inc(&fr_drop);return -EINVAL;}
     k_spinlock_key_t key=k_spin_lock(&lock);
@@ -138,7 +147,7 @@ void raw_api_hid_service(bool active)
         struct request r;
         if(!pop(&r))break;
         if(r.generation!=snapshot(&rdy)||!rdy)continue;
-        bool factory=r.bytes[0]==0xfa&&r.bytes[1]==3;
+        bool factory=is_factory_request(r.bytes,r.len);
         if(factory){atomic_inc(&fr_run);atomic_set(&fr_op,r.bytes[4]);}
         int rc;
         /* Read-only explicit SKU/capability marker. Independent of cached USB strings. */
@@ -161,10 +170,9 @@ void raw_api_hid_service(bool active)
 #endif
             rc=1;
 #ifdef NRF54LM20A_WIRELESS_POWER_LAB
-        }else if(r.bytes[0]==0xfa && r.bytes[1]==POWER_TELEMETRY_CMD){
+        }else if(power_telemetry_request(r.bytes,r.len)){
+            wireless_power_telemetry_read(pending);
             rc=1;
-            for(unsigned int j=2;j<r.len;++j)if(r.bytes[j]!=0){rc=-EINVAL;break;}
-            if(rc==1)wireless_power_telemetry_read(pending);
 #endif
         }else {
 #ifdef NRF54LM20A_WIRELESS_DFU

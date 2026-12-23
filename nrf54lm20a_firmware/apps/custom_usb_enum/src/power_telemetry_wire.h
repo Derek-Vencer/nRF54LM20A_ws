@@ -1,9 +1,20 @@
 #ifndef NRF54LM20A_POWER_TELEMETRY_WIRE_H
 #define NRF54LM20A_POWER_TELEMETRY_WIRE_H
 #include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <string.h>
 #define POWER_TELEMETRY_SIZE 32u
 #define POWER_TELEMETRY_CMD 0x03u
+/* FA 03 is shared with guarded Factory Reset. Only the zero-padded
+ * read-only request belongs to power telemetry; NV 00/01 must reach keymap. */
+static inline bool power_telemetry_request(const uint8_t *q,size_t len)
+{
+    if(!q||len<2u||len>POWER_TELEMETRY_SIZE||q[0]!=0xfau||q[1]!=POWER_TELEMETRY_CMD)
+        return false;
+    for(size_t i=2;i<len;++i)if(q[i]!=0u)return false;
+    return true;
+}
 struct power_telemetry_sample {
     uint8_t mode, external, charging, valid;
     uint32_t t, adc_t;
