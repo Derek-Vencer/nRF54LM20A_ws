@@ -17,6 +17,7 @@ static struct km_state *rgb_nv_owner;
 #include <zephyr/kvss/zms.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 
 #define SECTOR_SIZE 4096u
@@ -265,6 +266,53 @@ void km_nv_init(struct km_state *k)
         (int)store.ready,store.load,k->profile+1,rc,(unsigned int)fs.offset,
         (unsigned int)PARTITION_SIZE(storage_partition));
 }
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+/* Separate migration marker preserves the existing KMP1/2/3 record format.
+ * Commit map first; on interrupted migration, filling transparent slots is
+ * idempotent. Never re-seed after the marker is durable. */
+#define WL_DEFAULTS_ID UINT32_C(0x574c4401)
+static bool wl_marker_pending;
+static unsigned int wl_marker_failures;
+static int64_t wl_marker_due;
+static void wl_marker_save(void)
+{
+    if(!wl_marker_pending||!store.ready||store.blocked||store.dirty||store.error||
+       wl_marker_failures>=3u||k_uptime_get()<wl_marker_due)return;
+    const uint8_t marker=1;
+    uint8_t check=0;
+    ssize_t n=zms_write(&fs,WL_DEFAULTS_ID,&marker,sizeof(marker));
+    if((n==0||n==(ssize_t)sizeof(marker))&&
+       zms_get_data_length(&fs,WL_DEFAULTS_ID)==(ssize_t)sizeof(marker)&&
+       zms_read(&fs,WL_DEFAULTS_ID,&check,sizeof(check))==(ssize_t)sizeof(check)&&check==marker){
+        wl_marker_pending=false;
+        printk("[BT_DEFAULTS] MIGRATION SAVED\n");
+    }else{
+        ++wl_marker_failures;wl_marker_due=k_uptime_get()+KM_STORE_RETRY_MS;
+        printk("[BT_DEFAULTS] MARKER WRITE FAIL rc=%d\n",(int)n);
+    }
+}
+void km_nv_wireless_defaults(struct km_state *k,const km_layers defaults[KM_PROFILES])
+{
+    if(!store.ready||store.blocked||store.error)return;
+    uint8_t marker=0;
+    ssize_t n=zms_get_data_length(&fs,WL_DEFAULTS_ID);
+    if(n!=-ENOENT){
+        if(n!=1||zms_read(&fs,WL_DEFAULTS_ID,&marker,1)!=1||marker!=1)
+            printk("[BT_DEFAULTS] INVALID MARKER; preserve stored remaps\n");
+        return;
+    }
+    int changed=km_wireless_migrate_defaults(k,defaults);
+    if(changed<0){printk("[BT_DEFAULTS] MAP INVALID rc=%d\n",changed);return;}
+    printk("[BT_DEFAULTS] MIGRATION added=%d\n",changed);
+    /* The existing commit function does not change the macro/factory epoch. */
+    if(changed&&km_store_factory(&store,k)){
+        km_store_changed(&store,k_uptime_get());
+        printk("[BT_DEFAULTS] MAP SAVE PENDING\n");
+    }
+    wl_marker_pending=true;
+    wl_marker_save();
+}
+#endif
 void km_nv_changed(void)
 {
 #if NRF54LM20A_USB_DFU
@@ -302,6 +350,9 @@ void km_nv_service(struct km_state *k,bool idle)
         rc,store.failures,(int)store.blocked);
 #if NRF54LM20A_USB_DFU
     if(dfu_usb_locked())return;
+#endif
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    if(idle)wl_marker_save();
 #endif
     if(idle&&layer_dirty&&store.ready&&!store.blocked&&!store.dirty&&layer_failures<3&&start>=layer_due){
         rc=layer_save(k);

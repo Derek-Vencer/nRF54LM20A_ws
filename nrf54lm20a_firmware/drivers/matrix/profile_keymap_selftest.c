@@ -1,4 +1,5 @@
 #include "profile_keymap.h"
+#include <string.h>
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
 int km_selftest(void)
 {
@@ -79,5 +80,35 @@ int km_selftest(void)
     CHECK(!km_set(&k,2,0,1,5,0x22));
     CHECK(km_wireless_factory_defaults(&k)<0);
     CHECK(k.map[0][1][1][0]==KM_TRANSPARENT);
+    /* Upgrade uses immutable board coordinates rather than mutable Layer 0. */
+    static km_layers migration_defaults[KM_PROFILES];
+    CHECK(!km_init(&k,defaults));
+    for(unsigned int p=0;p<KM_PROFILES;++p){
+        memcpy(migration_defaults[p],defaults,sizeof(km_layers));
+        for(unsigned int i=0;i<5;++i){
+            migration_defaults[p][0][1][i]=(km_action)(0x1eu+i);
+            CHECK(!km_set(&k,p,0,1,i,(km_action)(0x1eu+i)));
+            CHECK(!km_set(&k,p,1,1,i,KM_TRANSPARENT));
+        }
+    }
+    CHECK(km_wireless_migrate_defaults(&k,(const km_layers *)migration_defaults)==15);
+    CHECK(km_wireless_migrate_defaults(&k,(const km_layers *)migration_defaults)==0);
+    for(unsigned int p=0;p<KM_PROFILES;++p)
+        for(unsigned int i=0;i<5;++i)
+            CHECK(k.map[p][1][1][i]==KM_BT1+i);
+    /* Preserve explicit remaps and moved channel functions. */
+    CHECK(!km_set(&k,0,1,1,0,KM_TRANSPARENT));
+    CHECK(!km_set(&k,0,1,2,0,KM_BT1));
+    CHECK(!km_set(&k,1,1,1,1,0x04));
+    CHECK(!km_set(&k,2,0,1,2,0x04));
+    CHECK(!km_set(&k,2,1,1,2,KM_TRANSPARENT));
+    CHECK(km_wireless_migrate_defaults(&k,(const km_layers *)migration_defaults)==1);
+    CHECK(k.map[0][1][1][0]==KM_TRANSPARENT&&k.map[0][1][2][0]==KM_BT1);
+    CHECK(k.map[1][1][1][1]==0x04);
+    CHECK(k.map[2][0][1][2]==0x04&&k.map[2][1][1][2]==KM_BT3);
+    CHECK(!km_set(&k,0,1,1,4,KM_TRANSPARENT));
+    migration_defaults[2][0][1][4]=KM_NONE;
+    CHECK(km_wireless_migrate_defaults(&k,(const km_layers *)migration_defaults)<0);
+    CHECK(k.map[0][1][1][4]==KM_TRANSPARENT);
     return 0;
 }

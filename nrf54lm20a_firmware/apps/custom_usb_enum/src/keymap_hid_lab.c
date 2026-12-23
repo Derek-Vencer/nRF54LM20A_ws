@@ -267,6 +267,9 @@ int km_lab_init(void)
     if(rc)return rc;
 #if NRF54LM20A_KEYMAP_STORAGE
     km_nv_init(&keymap); /* On error, keep verified defaults; do not auto overwrite. */
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    km_nv_wireless_defaults(&keymap,bench_defaults);
+#endif
     km_macro_init(&macro);km_nv_macro_load(&keymap,&macro);
     km_mt_init(&modtap);km_nv_mt_load(&keymap,&modtap);
     km_nv_tg_load(&keymap,&modtap.toggle);

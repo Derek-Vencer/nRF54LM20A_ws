@@ -43,6 +43,9 @@ int km_init_profiles(struct km_state *k, const km_layers defaults[KM_PROFILES]);
 /* Factory-only: locate physical number keys by their base-layer usages.
  * Validate all 15 locations before changing anything. */
 int km_wireless_factory_defaults(struct km_state *k);
+/* Upgrade only transparent physical Layer 1 number slots using immutable
+ * board defaults; never replace explicit remaps or duplicate a moved action. */
+int km_wireless_migrate_defaults(struct km_state *k,const km_layers defaults[KM_PROFILES]);
 km_action km_resolve(const struct km_state *k,unsigned int s,unsigned int r);
 bool km_action_valid(km_action a,unsigned int layer);
 bool km_is_profile_action(km_action a);

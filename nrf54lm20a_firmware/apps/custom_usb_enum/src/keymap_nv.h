@@ -7,6 +7,9 @@
 #define KM_NV_FACTORY_RESET 0x03u
 void km_nv_init(struct km_state *k);
 void km_nv_changed(void);
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+void km_nv_wireless_defaults(struct km_state *k,const km_layers defaults[KM_PROFILES]);
+#endif
 int km_nv_nkro_load(const struct km_state *k,bool *enabled);
 int km_nv_nkro_save(struct km_state *k,bool enabled);
 void km_nv_layer_changed(void);
