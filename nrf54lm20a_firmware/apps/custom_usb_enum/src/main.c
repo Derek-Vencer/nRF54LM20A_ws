@@ -460,7 +460,7 @@ static int usb_start(void)
     CHECK_STEP(usbd_device_set_code_triple(&enum_usbd, USBD_SPEED_FS, 0, 0, 0));
 #if NRF54LM20A_RGB_LAB
     CHECK_STEP(lamp_usb_register());
-    CHECK_STEP(usbd_device_set_bcd_device(&enum_usbd, 0x0263));
+    CHECK_STEP(usbd_device_set_bcd_device(&enum_usbd, 0x0264));
 #else
     CHECK_STEP(usbd_device_set_bcd_device(&enum_usbd, 0x0261));
 #endif

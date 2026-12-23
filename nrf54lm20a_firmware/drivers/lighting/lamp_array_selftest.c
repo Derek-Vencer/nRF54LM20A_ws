@@ -31,7 +31,16 @@ int main(void)
     assert(le32(b+19)==33333u&&le32(b+3)==LAMP_WIDTH_UM&&le32(b+7)==LAMP_HEIGHT_UM);
     assert(lamp_get(&a,1,22,b)<0);
     bool seen[FX_CHIPS][FX_GROUPS][FX_SWITCHES]={0};
-    unsigned last_x=0,last_y=0;
+    /* Compare every LampId with the exact v0.3.0.24 enumeration. */
+    unsigned expected=0;
+    for(unsigned c=0;c<FX_CHIPS;++c)for(unsigned g=0;g<FX_GROUPS;++g)
+        for(unsigned w=0;w<FX_SWITCHES;++w){
+            if(!rgb_physical_map[c][g][w].position_valid)continue;
+            assert(expected<a.count);
+            struct lamp_position l=a.pos[expected++];
+            assert(l.chip==c&&l.group==g&&l.sw==w);
+        }
+    assert(expected==a.count);
     for(unsigned i=0;i<a.count;++i){
         uint8_t req[]={2,(uint8_t)i,0};
         assert(!lamp_set(&a,2,3,req));
@@ -40,10 +49,8 @@ int main(void)
         const struct rgb_physical_position *p=&rgb_physical_map[l.chip][l.group][l.sw];
         assert(p->position_valid&&!seen[l.chip][l.group][l.sw]);
         seen[l.chip][l.group][l.sw]=true;
-        assert(!i||p->y>last_y||(p->y==last_y&&p->x>=last_x));
-        last_x=p->x;last_y=p->y;
         assert(le32(b+3)==(uint32_t)p->x*LAMP_WIDTH_UM/RGB_GLOBAL_X_MAX);
-        assert(le32(b+7)==(uint32_t)p->y*LAMP_WIDTH_UM/RGB_GLOBAL_X_MAX);
+        assert(le32(b+7)==(uint32_t)p->y*LAMP_HEIGHT_UM/RGB_GLOBAL_Y_MAX);
         assert(le32(b+3)<=LAMP_WIDTH_UM&&le32(b+7)<=LAMP_HEIGHT_UM);
         assert(le32(b+15)==LAMP_LATENCY_US);
     }
@@ -74,6 +81,6 @@ int main(void)
     memset(targets,0,sizeof(targets));image=a.frame;(void)fx_lock_overlay(&image,targets);
     assert(val(&image,key,0)==0);
     control[1]=1;assert(!lamp_set(&a,6,2,control)&&!a.host&&val(&a.frame,0,1)==0);
-    puts("[LAMP_ARRAY_SELFTEST] PASS descriptor lengths, 162 unique lamps in top-view order, common-scale XY, timing, attributes, staged/complete frames, malformed reports, autonomous, lock overlay and restore");
+    puts("[LAMP_ARRAY_SELFTEST] PASS descriptor lengths, 162 unique lamps in v0.3.0.24 order and XY, timing, attributes, staged/complete frames, malformed reports, autonomous, lock overlay and restore");
     return 0;
 }
