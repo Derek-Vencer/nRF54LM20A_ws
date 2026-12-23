@@ -49,6 +49,36 @@ bool lamp_init(struct lamp_array *a)
         }
     return a->count==RGB_PHYSICAL_COUNT;
 }
+bool lamp_diag_anchors(const struct lamp_array *a,uint16_t ids[LAMP_DIAG_POINTS])
+{
+    static const uint16_t xy[LAMP_DIAG_POINTS][2]={
+        {0,0},{RGB_GLOBAL_X_MAX,0},{0,RGB_GLOBAL_Y_MAX},
+        {RGB_GLOBAL_X_MAX,RGB_GLOBAL_Y_MAX},{RGB_GLOBAL_X_MAX/2u,RGB_GLOBAL_Y_MAX/2u}};
+    if(!a||!ids||a->count<LAMP_DIAG_POINTS)return false;
+    for(unsigned n=0;n<LAMP_DIAG_POINTS;++n){
+        uint32_t best=UINT32_MAX;
+        for(unsigned id=0;id<a->count;++id){
+            bool used=false;
+            for(unsigned j=0;j<n;++j)if(ids[j]==id)used=true;
+            if(used)continue;
+            struct lamp_position l=a->pos[id];
+            const struct rgb_physical_position *p=&rgb_physical_map[l.chip][l.group][l.sw];
+            int32_t dx=(int32_t)p->x-xy[n][0],dy=(int32_t)p->y-xy[n][1];
+            uint32_t d=(uint32_t)(dx*dx+dy*dy);
+            if(d<best){best=d;ids[n]=(uint16_t)id;}
+        }
+    }
+    return true;
+}
+uint32_t lamp_diag_rgb(const struct lamp_array *a,const struct fx_image *image,uint16_t id)
+{
+    if(!a||!image||id>=a->count)return 0;
+    struct lamp_position l=a->pos[id];
+    unsigned col=3u*(l.sw/2u)+(l.sw%2u),row=3u*l.group;
+    return ((uint32_t)image->row[l.chip][row+2u][col]<<16)|
+           ((uint32_t)image->row[l.chip][row+1u][col]<<8)|
+            (uint32_t)image->row[l.chip][row][col];
+}
 int lamp_get(struct lamp_array *a,uint8_t id,uint16_t len,uint8_t *buf)
 {
     if(!buf||!a->count)return -EINVAL;

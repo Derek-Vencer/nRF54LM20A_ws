@@ -22,6 +22,10 @@ struct lamp_array {
     uint32_t frame_seq;
     struct fx_image staging,frame;
 };
+#define LAMP_DIAG_POINTS 5u
+/* A/B/C/D/E: closest physical LEDs to TL/TR/BL/BR/center. */
+bool lamp_diag_anchors(const struct lamp_array *a,uint16_t ids[LAMP_DIAG_POINTS]);
+uint32_t lamp_diag_rgb(const struct lamp_array *a,const struct fx_image *image,uint16_t id);
 extern const uint8_t lamp_descriptor[];
 extern const uint16_t lamp_descriptor_size;
 bool lamp_init(struct lamp_array *a);

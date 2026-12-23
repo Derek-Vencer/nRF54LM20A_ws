@@ -17,6 +17,19 @@ static uint32_t le32(const uint8_t *p)
 int main(void)
 {
     assert(rgb_physical_map_valid()&&lamp_init(&a)&&a.count==162);
+    uint16_t anchors[LAMP_DIAG_POINTS];
+    assert(lamp_diag_anchors(&a,anchors));
+    for(unsigned i=0;i<LAMP_DIAG_POINTS;++i){
+        assert(anchors[i]<a.count);
+        for(unsigned j=0;j<i;++j)assert(anchors[i]!=anchors[j]);
+        const struct lamp_position l=a.pos[anchors[i]];
+        const struct rgb_physical_position *p=&rgb_physical_map[l.chip][l.group][l.sw];
+        assert(p->position_valid);
+        if(i<4){
+            assert((i%2u)?p->x>RGB_GLOBAL_X_MAX/2u:p->x<RGB_GLOBAL_X_MAX/2u);
+            assert((i/2u)?p->y>RGB_GLOBAL_Y_MAX/2u:p->y<RGB_GLOBAL_Y_MAX/2u);
+        }
+    }
     unsigned bits[7]={0},id=0,size=0,count=0;
     for(unsigned i=0;i<lamp_descriptor_size;){
         unsigned h=lamp_descriptor[i++],n=h&3u;if(n==3)n=4;
@@ -60,9 +73,11 @@ int main(void)
     uint8_t padded[51]={6,0};assert(!lamp_set(&a,6,sizeof(padded),padded)&&a.host);
     range[1]=0;assert(!lamp_set(&a,5,sizeof(range),range)&&val(&a.frame,0,2)==0&&a.frame_seq==0);
     range[1]=1;assert(!lamp_set(&a,5,sizeof(range),range)&&val(&a.frame,161,2)==255&&a.frame_seq==1);
+    for(unsigned i=0;i<LAMP_DIAG_POINTS;++i)assert(lamp_diag_rgb(&a,&a.frame,anchors[i])==0xff0000u);
     uint8_t multi[51]={4,2,1,0,0,162,0};multi[19]=0;multi[20]=255;multi[22]=255;
     assert(lamp_set(&a,4,sizeof(multi),multi)<0&&val(&a.frame,0,2)==255&&a.frame_seq==1);
     multi[5]=1;assert(!lamp_set(&a,4,sizeof(multi),multi)&&val(&a.frame,0,1)==255&&a.frame_seq==2);
+    assert(lamp_diag_rgb(&a,&a.frame,0)==0x00ff00u);
     assert(lamp_set(&a,4,7,multi)<0);
     /* Host remains separate: final overlay restores full lock without mutating frame. */
     unsigned key=0;
@@ -81,6 +96,6 @@ int main(void)
     memset(targets,0,sizeof(targets));image=a.frame;(void)fx_lock_overlay(&image,targets);
     assert(val(&image,key,0)==0);
     control[1]=1;assert(!lamp_set(&a,6,2,control)&&!a.host&&val(&a.frame,0,1)==0);
-    puts("[LAMP_ARRAY_SELFTEST] PASS descriptor lengths, 162 unique lamps in v0.3.0.24 order and XY, timing, attributes, staged/complete frames, malformed reports, autonomous, lock overlay and restore");
+    puts("[LAMP_ARRAY_SELFTEST] PASS descriptor lengths, 162 unique lamps in v0.3.0.24 order and XY, timing, attributes, staged/complete frames, malformed reports, autonomous, lock overlay and restore, diagnostic anchors and RGB readback");
     return 0;
 }

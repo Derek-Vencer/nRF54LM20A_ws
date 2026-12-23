@@ -461,7 +461,8 @@ static void worker(void *a,void *b,void *c)
         uint32_t phase=0,phase_at=k_uptime_get_32(),wave_gen=UINT32_MAX,key_gen=UINT32_MAX;
         uint32_t stats_at=phase_at,stat_count=0,stat_ms=0,stat_max=0,notice_at=phase_at;
         unsigned int old_period=8000,old_mode=FX_OFF,old_fps=0,frac=0;
-        bool old_reverse=false,first=true;
+        bool old_reverse=false,first=true,diag_host=false;
+        uint32_t diag_at=0,diag_info_at=0,diag_seq=0;
         int64_t due=k_uptime_get();
         struct fx_fade fade={0,0,phase_at,0};
         for(;;){
@@ -511,7 +512,11 @@ static void worker(void *a,void *b,void *c)
             uint32_t notice_age=now-notice_at;
             /* Host frames are complete, already rendered; skip native pixel work.
              * Phase, event expiry and factory notice still track elapsed time. */
-            bool host_frame=lamp_usb_snapshot(&desired);
+            uint32_t host_seq=0;
+            bool host_frame=lamp_usb_snapshot(&desired,&host_seq);
+            bool diag_sample=host_frame&&(!diag_host||(now-diag_at>=100u&&host_seq!=diag_seq));
+            uint32_t diag_in[LAMP_DIAG_POINTS];
+            if(diag_sample)lamp_usb_diag_colors(&desired,diag_in);
             if(host_frame){
                 if(notice&&notice_age>=1200u){notice=false;phase=0;phase_at=now;}
             }else if(notice&&notice_age<1200u){
@@ -529,6 +534,17 @@ static void worker(void *a,void *b,void *c)
             /* Windows replaces background only; protected lock pixels are applied last. */
             bool limited=fx_lock_overlay(&desired,lock_frame);
             rc=flush(first);if(rc)break;
+            if(host_frame&&(!diag_host||now-diag_info_at>=5000u)){
+                lamp_usb_diag_info(true);diag_info_at=now;
+            }
+            if(diag_sample){
+                uint32_t out[LAMP_DIAG_POINTS];lamp_usb_diag_colors(&committed,out);
+                nrf54lm20a_usb_debug_printf("[LAMP_FRAME] t=%u seq=%u in=%06x,%06x,%06x,%06x,%06x out=%06x,%06x,%06x,%06x,%06x limit=%u",
+                    now,host_seq,diag_in[0],diag_in[1],diag_in[2],diag_in[3],diag_in[4],
+                    out[0],out[1],out[2],out[3],out[4],(unsigned)limited);
+                diag_seq=host_seq;diag_at=now;
+            }
+            diag_host=host_frame;
             int64_t duration=k_uptime_get()-begin;
             unsigned int fps=host_frame?30u:cfg.fps;
             unsigned int interval=(1000u+fps-1u)/fps;
