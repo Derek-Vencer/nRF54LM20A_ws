@@ -6,6 +6,7 @@
 #include "rgb_fx.h"
 #define RGB_LOCK_CONFIG 0xf0u
 void rgb_fx_host_changed(void);
+void rgb_fx_channel_indicator(bool active,bool on,uint8_t r,uint8_t s);
 void rgb_fx_lock_sync(unsigned int profile,uint8_t mask,uint8_t targets[FX_S][FX_R]);
 bool rgb_fx_lock_active(void);
 bool rgb_fx_lock_start_needed(void);

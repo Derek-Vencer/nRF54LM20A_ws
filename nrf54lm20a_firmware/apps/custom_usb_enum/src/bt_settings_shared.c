@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <string.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/settings/settings.h>
 
 K_MUTEX_DEFINE(bt_settings_lock);
@@ -13,6 +14,10 @@ static _Alignas(16) uint8_t current[BT_SETTINGS_MAX_BYTES];
 static _Alignas(16) uint8_t staged[BT_SETTINGS_MAX_BYTES];
 static _Alignas(16) uint8_t loading[BT_SETTINGS_MAX_BYTES];
 static bool registered;
+static atomic_t storage_fault;
+bool bt_settings_shared_healthy(void){return !atomic_get(&storage_fault);}
+/* Custom backend hook: registration waits for the application ZMS owner. */
+int settings_backend_init(void){return 0;}
 
 /* Caller holds bt_settings_lock. Never treat a storage/format error as blank. */
 static int refresh(void)
@@ -66,6 +71,23 @@ static ssize_t get_len(struct settings_store *cs,const char *name)
     ssize_t rc=get(cs,name,NULL,0);
     return rc==-ENOENT?0:rc;
 }
+int bt_settings_shared_read(const char *name,uint8_t *data,size_t cap)
+{ return (int)get(NULL,name,(char *)data,cap); }
+static int count_bond(const char *name,const uint8_t *value,size_t len,void *ctx)
+{
+    ARG_UNUSED(value);ARG_UNUSED(len);
+    if(!strncmp(name,"bt/keys/",8))++*(int *)ctx;
+    return 0;
+}
+int bt_settings_shared_count_bonds(void)
+{
+    int count=0;
+    k_mutex_lock(&bt_settings_lock,K_FOREVER);
+    int n=refresh();
+    int rc=n<0?n:bt_settings_record_visit(current,(size_t)n,count_bond,&count);
+    k_mutex_unlock(&bt_settings_lock);
+    return rc<0?rc:count;
+}
 static int save(struct settings_store *cs,const char *name,const char *val,size_t len)
 {
     ARG_UNUSED(cs);
@@ -87,6 +109,7 @@ static int save(struct settings_store *cs,const char *name,const char *val,size_
             }
         }
     }
+    if(rc<0)atomic_set(&storage_fault,1);
     k_mutex_unlock(&bt_settings_lock);
     return rc;
 }

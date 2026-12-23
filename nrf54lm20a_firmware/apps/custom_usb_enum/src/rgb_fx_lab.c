@@ -68,6 +68,17 @@ static uint32_t profile_revision;
 static uint8_t lock_colors[3][3]={{4,4,4},{4,4,4},{4,4,4}};
 static uint8_t lock_targets[FX_S][FX_R],lock_mask;
 static bool lock_active;
+static bool channel_active,channel_on;
+static uint8_t channel_r,channel_s;
+void rgb_fx_channel_indicator(bool active,bool on,uint8_t r,uint8_t s)
+{
+    if(r>=FX_R||s>=FX_S)active=false;
+    k_spinlock_key_t k=k_spin_lock(&guard);
+    bool changed=channel_active!=active||channel_on!=on||channel_r!=r||channel_s!=s;
+    channel_active=active;channel_on=on;channel_r=r;channel_s=s;
+    k_spin_unlock(&guard,k);
+    if(changed)k_sem_give(&wake);
+}
 void rgb_fx_host_changed(void){k_sem_give(&wake); }
 static bool lock_valid(const uint8_t c[3])
 {
@@ -86,13 +97,13 @@ void rgb_fx_lock_sync(unsigned int profile,uint8_t mask,uint8_t targets[FX_S][FX
 }
 bool rgb_fx_lock_active(void)
 {
-    k_spinlock_key_t k=k_spin_lock(&guard);bool active=lock_active;k_spin_unlock(&guard,k);
+    k_spinlock_key_t k=k_spin_lock(&guard);bool active=lock_active||channel_active;k_spin_unlock(&guard,k);
     return active;
 }
 bool rgb_fx_lock_start_needed(void)
 {
     k_spinlock_key_t k=k_spin_lock(&guard);
-    bool active=(lock_active||lamp_usb_active())&&state==FX_IDLE&&!last_error;
+    bool active=(lock_active||channel_active||lamp_usb_active())&&state==FX_IDLE&&!last_error;
     k_spin_unlock(&guard,k);return active;
 }
 int rgb_fx_lock_api(const uint8_t *q,size_t len,uint8_t out[32],bool can_save)
@@ -246,7 +257,7 @@ bool rgb_fx_boot(void)
 {
     int64_t now=k_uptime_get();
     k_spinlock_key_t k=k_spin_lock(&guard);
-    bool ready=state==FX_IDLE,launch=ready&&(rgb_enabled||lock_active||lamp_usb_active());
+    bool ready=state==FX_IDLE,launch=ready&&(rgb_enabled||lock_active||channel_active||lamp_usb_active());
     struct fx_config next=config;
     if(launch)start_session(&next,now);
     k_spin_unlock(&guard,k);
@@ -283,7 +294,7 @@ void rgb_fx_user_off(void)
 {
     k_spinlock_key_t k=k_spin_lock(&guard);
     if(rgb_enabled){rgb_enabled=false;settings_saved=false;}
-    factory_notice=false;bool keep=lock_active||lamp_usb_active();
+    factory_notice=false;bool keep=lock_active||channel_active||lamp_usb_active();
     k_spin_unlock(&guard,k);
     if(keep)k_sem_give(&wake);else rgb_fx_stop();
 }
@@ -475,10 +486,12 @@ static void worker(void *a,void *b,void *c)
             key_events=key_pending_count;memcpy(key_batch,key_pending,key_events*sizeof(key_batch[0]));key_pending_count=0;
             uint8_t lock_frame[FX_S][FX_R];memcpy(lock_frame,lock_targets,sizeof(lock_frame));
             bool general_on=rgb_enabled,lock_on=lock_active;
+            bool channel_visible=channel_active,channel_blue=channel_on;
+            uint8_t cr=channel_r,cs=channel_s;
             bool stop=atomic_get(&cancelled);
             k_spin_unlock(&guard,k);
             bool host_on=lamp_usb_active();
-            if(stop||(!general_on&&!lock_on&&!host_on)||!rgb_rail_allowed()){rc=0;break;}
+            if(stop||(!general_on&&!lock_on&&!host_on&&!channel_visible)||!rgb_rail_allowed()){rc=0;break;}
             /* Reconfigure only between complete I2C frames; preserve the latched
              * image, phase and event bank. Any failure follows fail-dark cleanup. */
             if((cfg.fast!=0)!=fast){
@@ -532,7 +545,10 @@ static void worker(void *a,void *b,void *c)
             }
             if(!host_frame&&!general_on&&!notice)memset(&desired,0,sizeof(desired));
             /* Windows replaces background only; protected lock pixels are applied last. */
-            bool limited=fx_lock_overlay(&desired,lock_frame);
+            /* Pair/switch indication explicitly replaces ALL main/host/lock
+             * pixels; keep the profile and phase unchanged. */
+            bool limited=channel_visible?fx_channel_frame(&desired,channel_blue,cr,cs):
+                         fx_lock_overlay(&desired,lock_frame);
             rc=flush(first);if(rc)break;
             if(host_frame&&(!diag_host||now-diag_info_at>=5000u)){
                 lamp_usb_diag_info(true);diag_info_at=now;
@@ -546,7 +562,7 @@ static void worker(void *a,void *b,void *c)
             }
             diag_host=host_frame;
             int64_t duration=k_uptime_get()-begin;
-            unsigned int fps=host_frame?30u:cfg.fps;
+            unsigned int fps=channel_visible?40u:host_frame?30u:cfg.fps;
             unsigned int interval=(1000u+fps-1u)/fps;
             ++stat_count;stat_ms+=(uint32_t)duration;stat_max=MAX(stat_max,(uint32_t)duration);
             uint32_t window=k_uptime_get_32()-stats_at;

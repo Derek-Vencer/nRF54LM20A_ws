@@ -17,6 +17,11 @@ unsigned int km_lab_active_profile(void);
 void km_lab_lock_sync(uint8_t mask);
 #endif
 void km_lab_reset(void);
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+void km_lab_wireless_enable(bool enabled);
+void km_lab_wireless_service(void);
+void km_lab_transport_reset(void);
+#endif
 void km_lab_fault(int rc);
 void km_lab_frame(const struct nrf54lm20a_matrix_frame *f,uint32_t now_us);
 unsigned int km_lab_peek(uint8_t *out);

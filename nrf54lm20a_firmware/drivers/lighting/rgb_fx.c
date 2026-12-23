@@ -182,6 +182,13 @@ bool fx_lock_overlay(struct fx_image *image,uint8_t targets[FX_S][FX_R])
     /* Extreme duplicate remaps may exceed the safe ceiling on their own. */
     return fx_limit_frame(image)||limited;
 }
+bool fx_channel_frame(struct fx_image *image,bool on,uint8_t r,uint8_t s)
+{
+    uint8_t targets[FX_S][FX_R]={{0}};
+    memset(image,0,sizeof(*image));
+    if(on&&r<FX_R&&s<FX_S)targets[s][r]=3;
+    return fx_lock_overlay(image,targets);
+}
 void fx_render_phase(struct fx_image *out,const struct fx_scene *scene,
                const struct fx_ripple_bank *bank,const struct fx_config *c,uint32_t now,uint32_t phase_q32,uint16_t pct_q8)
 {

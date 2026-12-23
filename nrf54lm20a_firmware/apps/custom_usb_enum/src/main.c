@@ -38,6 +38,12 @@
 #endif
 #if NRF54LM20A_KEYMAP_HID
 #include "keymap_hid_lab.h"
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+#include "wireless_ble.h"
+static atomic_t rgb_wireless_supply;
+bool wireless_rgb_permission(bool vbus)
+{return atomic_get(&rgb_wireless_supply)==(vbus?2:1);}
+#endif
 #define LAB_REPORT_SIZE KM_KBD_REPORT_SIZE
 #else
 #define LAB_REPORT_SIZE NRF54LM20A_NKRO_SIZE
@@ -57,7 +63,11 @@
 BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(usbhs)));
 BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(vregusb)));
 BUILD_ASSERT(!DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(usbhs_bc12)));
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(radio)));
+#else
 BUILD_ASSERT(!DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(radio)));
+#endif
 #if !NRF54LM20A_ENCODER_GPIO && !defined(NRF54LM20A_WIRELESS_INPUT_LAB)
 BUILD_ASSERT(!DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(gpio0)));
 BUILD_ASSERT(!DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(gpio3)));
@@ -586,6 +596,10 @@ int main(void)
     rgb_lab_init();
 #endif
 #endif
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    /* Failure must not disable the existing USB recovery/DFU path. */
+    (void)wireless_ble_init();
+#endif
     memset(release_report, 0, LAB_REPORT_SIZE);
     if (!lab_enable || !NRF54LM20A_USB_VID || !NRF54LM20A_USB_PID || !NRF54LM20A_USB_POWER_MA) {
         printk("[USB] BLOCKED: enable, authorized VID/PID and reviewed power required\n");
@@ -630,6 +644,11 @@ int main(void)
 #endif
 #ifdef NRF54LM20A_WIRELESS_FULL
     bool previous_usb_mode=false;
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    bool previous_wireless_mode=false;
+    uint32_t ble_seen=UINT32_MAX;
+    unsigned int usb_release_remaining=0;
+#endif
 #endif
     for (;;) {
         atomic_val_t current = atomic_get(&epoch);
@@ -639,20 +658,51 @@ int main(void)
             !atomic_get(&fault) && !usbd_is_suspended(&enum_usbd));
 #endif
         bool keyboard_mode=true;
+        bool wireless_mode=false,wireless_ready=false;
+        (void)wireless_ready;
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+        wireless_mode=wireless_ble_available()&&wireless_power_transport_allowed(now)&&
+                      !dfu_usb_locked()&&!dfu_usb_input_owned();
+        atomic_set(&rgb_wireless_supply,wireless_mode?(wireless_input_vbus_present()?2:1):0);
+        km_lab_wireless_enable(wireless_mode);
+        wireless_ble_service();
+        wireless_ready=wireless_mode&&wireless_ble_ready();
+        if(wireless_mode!=previous_wireless_mode){
+            nrf54lm20a_encoder_gpio_service(false,now);
+            nrf54lm20a_matrix_gpio_service(false,now);
+            km_lab_reset();
+            if(wireless_mode)rgb_lab_request_saved_restore();
+            previous_wireless_mode=wireless_mode;
+        }
+        if(wireless_mode&&ble_seen!=wireless_ble_epoch()){
+            ble_seen=wireless_ble_epoch();
+            km_lab_transport_reset();
+        }
+#endif
         (void)keyboard_mode;
 #ifdef NRF54LM20A_WIRELESS_FULL
         keyboard_mode=wireless_input_usb_mode();
         if(keyboard_mode!=previous_usb_mode){
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+            usb_release_remaining=previous_usb_mode&&!keyboard_mode?2u:0u;
+#endif
             nrf54lm20a_encoder_gpio_service(false,now);
             nrf54lm20a_matrix_gpio_service(false,now);
             km_lab_reset(); /* queue release reports before disabling scanning */
             previous_usb_mode=keyboard_mode;
 #if NRF54LM20A_RGB_LAB
             if(keyboard_mode&&!atomic_get(&fault))rgb_lab_request_saved_restore();
+            if(wireless_mode)rgb_lab_request_saved_restore();
 #endif
-            nrf54lm20a_usb_debug_printf("[WIRELESS_MODE] USB_KEYBOARD=%u; radio inactive", (unsigned)keyboard_mode);
+            nrf54lm20a_usb_debug_printf("[WIRELESS_MODE] USB_KEYBOARD=%u BLE=%u",(unsigned)keyboard_mode,(unsigned)wireless_mode);
         }
 #endif
+        if(current!=seen&&wireless_mode){
+            seen=current;
+#if NRF54LM20A_RGB_LAB
+            rgb_seen_removal=atomic_get(&rgb_vbus_removed);
+#endif
+        }
         if (current != seen) {
 #if NRF54LM20A_RGB_LAB
             /* Capture running intent BEFORE km_lab_reset() stops RGB. Both
@@ -677,7 +727,7 @@ int main(void)
             initial = true;
 #endif
         }
-        bool input_active=keyboard_mode;
+        bool input_active=keyboard_mode||wireless_mode;
 #if NRF54LM20A_USB_DFU && NRF54LM20A_KEYMAP_HID
         /* D2 requires all physical input and HID reports quiet before taking
          * staging ownership. RawHID runs in this main loop after scanning,
@@ -685,7 +735,7 @@ int main(void)
          * Preserve the validated idle snapshot during transfer; do not bypass
          * the existing DFU io_quiet, power, storage or authenticated gates. */
         bool dfu_input=dfu_usb_input_owned();
-        input_active=keyboard_mode&&!dfu_input;
+        input_active=(keyboard_mode||wireless_mode)&&!dfu_input;
         if(dfu_input!=previous_dfu_input){
             if(!dfu_input){
                 /* Discard pre-lock state and re-arm only on an all-up frame.
@@ -699,7 +749,14 @@ int main(void)
 #endif
         (void)input_active;
 #if NRF54LM20A_KEYMAP_HID
-        if(
+        bool transition_release=false;
+        bool usb_send_allowed=true;
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+        if(!atomic_get(&configuration))usb_release_remaining=0;
+        transition_release=!keyboard_mode&&usb_release_remaining!=0;
+        usb_send_allowed=keyboard_mode||transition_release;
+#endif
+        if(usb_send_allowed&&
 #if NRF54LM20A_USB_DFU
            !dfu_input&&
 #endif
@@ -707,7 +764,15 @@ int main(void)
            !atomic_get(&fault)&&!usbd_is_suspended(&enum_usbd)&&atomic_cas(&busy,0,1)){
             atomic_val_t ki=atomic_get(&idle_ms),mi=atomic_get(&media_idle_ms);
             bool boot=km_lab_boot_protocol();
-            unsigned int n=km_lab_peek(release_report);
+            unsigned int n=0;
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+            if(transition_release){
+                memset(release_report,0,sizeof(release_report));
+                release_report[0]=usb_release_remaining==2u?1u:2u;
+                n=usb_release_remaining==2u?KM_KBD_REPORT_SIZE:KM_MEDIA_REPORT_SIZE;
+            }else
+#endif
+            n=km_lab_peek(release_report);
             if(!n && ki>0 && now-last_k>=ki){km_lab_idle(1);n=km_lab_peek(release_report);}
             if(!n && !boot && mi>0 && now-last_m>=mi){km_lab_idle(2);n=km_lab_peek(release_report);}
             if(!n||atomic_get(&epoch)!=current||!atomic_get(&ready)){
@@ -722,12 +787,20 @@ int main(void)
                     atomic_clear(&busy);
                 }else if(!wire_n){
                     /* Consumer reports are not part of Boot Protocol. */
-                    km_lab_sent();atomic_clear(&busy);
+                    if(!transition_release)km_lab_sent();
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+                    else --usb_release_remaining;
+#endif
+                    atomic_clear(&busy);
                 }else{
                     rc=hid_device_submit_report(hid_dev,wire_n,release_report);
                     if(rc){atomic_clear(&busy);atomic_inc(&rejected);}
                     else{
-                        atomic_inc(&submitted);km_lab_sent();
+                        atomic_inc(&submitted);
+                        if(!transition_release)km_lab_sent();
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+                        else --usb_release_remaining;
+#endif
                         if(id==1)last_k=now;else last_m=now;
                     }
                 }
@@ -754,32 +827,48 @@ int main(void)
             }
         }
 #endif
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+        if(wireless_mode){
+            uint8_t canonical[KM_KBD_REPORT_SIZE];
+            unsigned int n=km_lab_peek(canonical);
+            if(n){
+                if(!wireless_ready)km_lab_sent(); /* no offline replay */
+                else if(!wireless_ble_send(canonical,n))km_lab_sent();
+            }
+            km_lab_wireless_service();
+        }
+#endif
 #if NRF54LM20A_USB_DEBUG
         if (atomic_get(&configuration) && !usbd_is_suspended(&enum_usbd))
             nrf54lm20a_usb_debug_pump();
 #endif
 #if NRF54LM20A_MATRIX_GPIO
-        nrf54lm20a_matrix_gpio_service(input_active && atomic_get(&enabled) && atomic_get(&ready) &&
-            atomic_get(&configuration) && !atomic_get(&fault) &&
-            !usbd_is_suspended(&enum_usbd), now);
+        nrf54lm20a_matrix_gpio_service(input_active && (wireless_mode||
+            (keyboard_mode&&atomic_get(&enabled)&&atomic_get(&ready)&&atomic_get(&configuration)&&
+            !atomic_get(&fault)&&!usbd_is_suspended(&enum_usbd))),now);
 #endif
 #if NRF54LM20A_ENCODER_GPIO
-        nrf54lm20a_encoder_gpio_service(input_active && atomic_get(&enabled) && atomic_get(&ready) &&
-            atomic_get(&configuration) && !atomic_get(&fault) &&
-            !usbd_is_suspended(&enum_usbd), now);
+        nrf54lm20a_encoder_gpio_service(input_active && (wireless_ready||
+            (keyboard_mode&&atomic_get(&enabled)&&atomic_get(&ready)&&atomic_get(&configuration)&&
+            !atomic_get(&fault)&&!usbd_is_suspended(&enum_usbd))),now);
 #endif
 #if NRF54LM20A_KEYMAP_STORAGE
-        km_lab_macro_service(input_active && atomic_get(&enabled) && atomic_get(&ready) &&
-            atomic_get(&configuration) && !atomic_get(&fault) && !atomic_get(&busy) &&
-            !usbd_is_suspended(&enum_usbd) && atomic_get(&epoch)==current);
+        km_lab_macro_service(input_active && (wireless_ready||
+            (keyboard_mode&&atomic_get(&enabled)&&atomic_get(&ready)&&atomic_get(&configuration)&&
+            !atomic_get(&fault)&&!atomic_get(&busy)&&!usbd_is_suspended(&enum_usbd)&&atomic_get(&epoch)==current)));
 #endif
 #if NRF54LM20A_USB_DFU
         dfu_usb_service(dfu_lab_link_ok((uint32_t)current),raw_api_hid_tx_idle()&&!atomic_get(&busy),(uint32_t)current);
 #if NRF54LM20A_RGB_LAB
         lamp_usb_link(keyboard_mode&&dfu_lab_link_ok((uint32_t)current)&&!dfu_usb_locked());
-        km_lab_lock_sync(keyboard_mode&&dfu_lab_link_ok((uint32_t)current)?(uint8_t)(atomic_get(&leds)&7u):0u);
-        rgb_lab_service(keyboard_mode&&dfu_lab_link_ok((uint32_t)current),km_lab_dfu_idle()&&!atomic_get(&busy),dfu_usb_locked(),
-            keyboard_mode&&atomic_get(&rgb_vbus_removed)==rgb_seen_removal&&!atomic_get(&fault));
+        uint8_t lock_mask=keyboard_mode&&dfu_lab_link_ok((uint32_t)current)?(uint8_t)(atomic_get(&leds)&7u):0u;
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+        if(wireless_mode)lock_mask=wireless_ble_leds();
+#endif
+        km_lab_lock_sync(lock_mask);
+        rgb_lab_service(wireless_mode||(keyboard_mode&&dfu_lab_link_ok((uint32_t)current)),
+            km_lab_dfu_idle()&&!atomic_get(&busy),dfu_usb_locked(),wireless_mode||
+            (keyboard_mode&&atomic_get(&rgb_vbus_removed)==rgb_seen_removal&&!atomic_get(&fault)));
 #endif
 #endif
 #if NRF54LM20A_RAW_API
@@ -787,9 +876,9 @@ int main(void)
             atomic_get(&configuration) && !atomic_get(&fault) && !usbd_is_suspended(&enum_usbd));
 #endif
 #if NRF54LM20A_KEYMAP_STORAGE
-        km_lab_storage_service(input_active && atomic_get(&enabled) && atomic_get(&ready) &&
-            atomic_get(&configuration) && !atomic_get(&fault) && !atomic_get(&busy) &&
-            !usbd_is_suspended(&enum_usbd) && atomic_get(&epoch)==current);
+        km_lab_storage_service(input_active && (wireless_mode||
+            (keyboard_mode&&atomic_get(&enabled)&&atomic_get(&ready)&&atomic_get(&configuration)&&
+            !atomic_get(&fault)&&!atomic_get(&busy)&&!usbd_is_suspended(&enum_usbd)&&atomic_get(&epoch)==current)));
 #endif
         if (now >= next_log) {
             printk("[USB_STATUS] vbus_ready_count=%d enabled=%d reset_count=%d config=%d hid_ready=%d fault=%d submit=%d callback=%d reject=%d busy=%d leds=0x%02x\n",

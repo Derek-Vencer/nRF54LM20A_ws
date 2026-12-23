@@ -46,6 +46,8 @@ uint32_t fx_ripple_level(const struct fx_ripple_bank *bank,unsigned int x,unsign
 uint32_t fx_chip_load(const struct fx_image *image,unsigned int chip);
 bool fx_limit_frame(struct fx_image *image);
 bool fx_lock_overlay(struct fx_image *image,uint8_t targets[FX_S][FX_R]);
+/* Exclusive channel indicator: black background, one physical key blue. */
+bool fx_channel_frame(struct fx_image *image,bool on,uint8_t r,uint8_t s);
 void fx_render(struct fx_image *out,const struct fx_scene *scene,
                const struct fx_ripple_bank *bank,const struct fx_config *c,uint32_t now,uint32_t elapsed);
 /* Overlay is independent of general FX and never changes its phase. */

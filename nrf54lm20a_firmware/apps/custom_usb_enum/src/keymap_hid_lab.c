@@ -3,6 +3,10 @@
 #include "hid_report.h"
 #include "hid_wire.h"
 #include "nkro_policy.h"
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+#include "wireless_ble.h"
+static struct wl_ch_policy channels;
+#endif
 #include <zephyr/sys/atomic.h>
 #include "debug_hid.h"
 #include <errno.h>
@@ -156,10 +160,12 @@ static void clear_reports(void)
     memset(wanted_m,0,sizeof(wanted_m));wanted_m[0]=2;
     (void)add(wanted_k,sizeof(wanted_k));(void)add(wanted_m,sizeof(wanted_m));
 }
-void km_lab_reset(void)
+static void reset_input(bool stop_rgb)
 {
 #if NRF54LM20A_RGB_LAB
-    rgb_lab_off();
+    if(stop_rgb)rgb_lab_off();
+#else
+    (void)stop_rgb;
 #endif
 #if NRF54LM20A_ENCODER_REMAP
     test_valid=false;
@@ -179,6 +185,31 @@ void km_lab_reset(void)
     atomic_clear(&wire_transition);
     k_spin_unlock(&sent_lock,l);
 }
+void km_lab_reset(void){reset_input(true);}
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+void km_lab_transport_reset(void)
+{
+    /* Re-arm on physical all-up; keep the indication running. */
+    channels.held=false;channels.long_sent=false;
+    reset_input(false);
+}
+void km_lab_wireless_enable(bool enable)
+{
+    (void)wl_ch_enable(&channels,enable);
+    wireless_ble_enable(enable);
+    if(!enable)rgb_fx_channel_indicator(false,false,0,0);
+}
+void km_lab_wireless_service(void)
+{
+    uint32_t now=k_uptime_get_32();
+    enum wl_ch_event event=wl_ch_tick(&channels,now);
+    if(event!=WL_CH_NONE)wireless_ble_request(event,channels.selected);
+    int done=wireless_ble_pair_success();
+    if(done>=0)(void)wl_ch_pair_done(&channels,(uint8_t)done);
+    rgb_fx_channel_indicator(wl_ch_indicator_active(&channels),
+        wl_ch_led_on(&channels,now),channels.led_r,channels.led_s);
+}
+#endif
 /* Both blank-storage boot and explicit factory reset validate the same
  * private compiled map. The four virtual coordinates remain reserved on
  * the reviewed board; permit only actions the rotary path can emit. */
@@ -264,6 +295,13 @@ void km_lab_fault(int rc)
 static void edge(unsigned int r,unsigned int s,bool down,km_action a,unsigned int p,unsigned int l)
 {
     ++changes;
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    if(KM_IS_WIRELESS_CHANNEL(a)){
+        enum wl_ch_event event=wl_ch_edge(&channels,(uint8_t)(a-KM_BT1),
+            (uint8_t)r,(uint8_t)s,down,k_uptime_get_32());
+        if(event!=WL_CH_NONE)wireless_ble_request(event,channels.selected);
+    }
+#endif
     if(a==KM_NONE&&down){
 #if NRF54LM20A_KEYMAP_STORAGE
         if(!modtap.key[s][r].phase&&!(modtap.toggle.triggers.s[s]&BIT(r)))++unknown;

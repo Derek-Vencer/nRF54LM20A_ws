@@ -176,6 +176,18 @@ struct adc_sample {
 };
 static struct adc_sample adc_pre, adc_latest;
 static atomic_val_t charge_removed_start, configured_edge;
+bool wireless_power_transport_allowed(int64_t now)
+{
+    if(!wireless_input_wireless_switch()||!hold_active||!u6_path_ready||hold_safety_latched)
+        return false;
+    if(service_mode==WL_WIRELESS_USB)return external_mode_live(service_mode);
+    const unsigned int mask=(1u<<U6_VBAT)|(1u<<U6_VSYS)|(1u<<U6_VBUS);
+    bool valid=adc_ready&&now>=adc_latest.t&&now-adc_latest.t<=1500&&
+               (adc_latest.valid&mask)==mask;
+    return wl_battery_candidate(service_mode,wireless_input_vbus_present(),
+       service_usb_configured,true,last_source,valid,adc_latest.values[U6_VBAT],
+       adc_latest.values[U6_VSYS],adc_latest.values[U6_VBUS]);
+}
 static bool charge_active(void){return charge.state==U6_CHARGE_ACTIVE;}
 void wireless_power_usb_removed_notify(void)
 {

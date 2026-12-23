@@ -1,0 +1,4 @@
+/* Only the opt-in full JP_WIRELESS build enables the radio. */
+&radio {
+    status = "okay";
+};

@@ -213,5 +213,22 @@ int main(void)
     memset(locks,0,sizeof(locks));memset(&image,0,sizeof(image));image.row[oi][3u*og][col]=37;
     CHECK(!fx_lock_overlay(&image,locks)&&image.row[oi][3u*og][col]==37);
     puts("[RGB_LOCK_SELFTEST] PASS five colors, full PWM, load priority, unlock restores base");
+    memset(&image,255,sizeof(image));
+    CHECK(!fx_channel_frame(&image,true,origin->r,origin->s));
+    CHECK(image.row[oi][3u*og][col]==255&&image.row[oi][3u*og+1u][col]==0&&image.row[oi][3u*og+2u][col]==0);
+    unsigned int blue=0;
+    for(unsigned int i=0;i<FX_CHIPS;++i)for(unsigned int g=0;g<FX_GROUPS;++g)
+        for(unsigned int w=0;w<FX_SWITCHES;++w){
+            const struct rgb_physical_position *p=&rgb_physical_map[i][g][w];
+            unsigned int c=3u*(w/2u)+(w%2u);
+            bool match=p->trigger_valid&&p->r==origin->r&&p->s==origin->s&&chroma_static_populated(i,w+1u,g+1u);
+            CHECK(image.row[i][3u*g][c]==(match?255u:0u));
+            CHECK(image.row[i][3u*g+1u][c]==0&&image.row[i][3u*g+2u][c]==0);
+            if(match)++blue;
+        }
+    CHECK(blue>0);
+    CHECK(!fx_channel_frame(&image,false,origin->r,origin->s));
+    CHECK(!fx_chip_load(&image,0)&&!fx_chip_load(&image,1)&&!fx_chip_load(&image,2));
+    puts("[RGB_CHANNEL_SELFTEST] PASS exclusive blue key, black off frame");
     return 0;
 }
