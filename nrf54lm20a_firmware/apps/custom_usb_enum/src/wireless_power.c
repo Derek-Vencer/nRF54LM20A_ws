@@ -27,7 +27,8 @@ static const struct device *const bus = DEVICE_DT_GET(DT_NODELABEL(battery_bus))
 static const struct gpio_dt_spec ce = GPIO_DT_SPEC_GET(DT_NODELABEL(wireless_bsp), chg_en_gpios);
 static const struct gpio_dt_spec hold = GPIO_DT_SPEC_GET(DT_NODELABEL(wireless_bsp), pwr_ctrl_gpios);
 static bool ce_configured, hold_configured, hold_active;
-static int64_t next_alive;
+static int64_t next_alive,next_recorder;
+static bool recorder_gauge_verified;
 static struct wl_hold_policy hold_policy;
 static bool hold_safety_latched, u6_comm_ready, u6_path_ready;
 static bool usb_path_prepared, gauge_prepared;
@@ -859,6 +860,39 @@ void wireless_power_abort_init(void)
         if (!rc) hold_configured=false;
     }
 }
+/* Read-only 1 Hz recorder; independent of charge state transitions and writes.
+ * U8 current is signed; U6 IBAT may be invalid when charging is disabled. */
+static void recorder_service(int64_t now,enum wl_supply_mode mode)
+{
+    if(now<next_recorder)return;
+    next_recorder=now+1000;
+    if(mode!=WL_USB&&mode!=WL_WIRELESS_USB&&mode!=WL_BATTERY_REQUEST)return;
+    bool external=wireless_input_vbus_present();
+    if((mode==WL_BATTERY_REQUEST&&external)||(mode!=WL_BATTERY_REQUEST&&!external))return;
+    uint16_t bv=0,bi=0;
+    unsigned valid=0;
+    if((gauge_prepared||recorder_gauge_verified)&&u6_comm_ready&&!hold_safety_latched&&device_is_ready(bus)&&
+       (charge_disabled_pin()||charge_active())){
+        int grc=gauge16(0x04,&bv);
+        if(!grc){
+            if(bv!=0)valid|=1u;
+            if(!gauge16(0x10,&bi))valid|=2u;
+        }
+    }
+    bool fresh=adc_ready&&now>=adc_latest.t&&now-adc_latest.t<=1500;
+    if(fresh){
+        if(adc_latest.valid&(1u<<U6_VBAT))valid|=4u;
+        if(charge_active()&&(adc_latest.valid&(1u<<U6_IBAT)))valid|=8u;
+        if(external&&(adc_latest.valid&(1u<<U6_VBUS)))valid|=16u;
+        if(external&&(adc_latest.valid&(1u<<U6_IBUS)))valid|=32u;
+    }
+    if(mode==WL_BATTERY_REQUEST)valid&=3u;
+    nrf54lm20a_usb_debug_printf("[POWER_SAMPLE] t=%u mode=%s ext=%u chg=%u u8v=%u u8i=%d u6v=%d u6i=%d vbus=%d ibus=%d adc_t=%u valid=%02x",
+        (unsigned)now,mode==WL_USB?"USB":mode==WL_WIRELESS_USB?"WIRELESS_USB":"BATTERY_REQUEST",
+        (unsigned)external,(unsigned)charge_active(),(unsigned)bv,(int)(int16_t)bi,
+        adc_latest.values[U6_VBAT],adc_latest.values[U6_IBAT],
+        adc_latest.values[U6_VBUS],adc_latest.values[U6_IBUS],(unsigned)adc_latest.t,valid);
+}
 void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_configured)
 {
     static const char *const names[] = {"UNKNOWN","USB","WIRELESS_USB","BATTERY_REQUEST","OFF_REQUEST"};
@@ -930,6 +964,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
          !u6_charge_voltage_ok(&u6_pack_profile,adc_latest.values[U6_VBAT]) ||
          adc_latest.values[U6_IBAT]>(int)U6_PACK_STANDARD_MA ||
          now-adc_latest.t>1500))charge_stop();
+    recorder_service(now,mode);
     if (now < next_poll && mode == last_mode) return;
     bool mode_changed=mode!=last_mode;
     if(mode_changed && mode==WL_USB) gauge_prepared=false;
@@ -1085,6 +1120,7 @@ void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_conf
         (unsigned)comparison,u6_vvalid&&(valid&1u)?adc_latest.values[U6_VBAT]-(int)values[0]:0);
     nrf54lm20a_usb_debug_printf("[BATTERY_COMPARE] U6=%d U8=%u U6_VALID=%u U8_VALID=%u RESULT=%u",
         adc_latest.values[U6_VBAT],(unsigned)values[0],(unsigned)u6_vvalid,!!(valid&1u),(unsigned)comparison);
+    recorder_gauge_verified=valid==0x0f;
     if (valid==0x0f) {
         printk("[BATTERY] t=%ums mode=%s mV=%u mA=%d SOC_RAW=%u FLAGS=0x%04x BAT_DET=%u ITPOR=%u CFGUP=%u gauge_model=UNVERIFIED\n",
             (unsigned)now,names[mode],(unsigned)values[0],(int)(int16_t)values[2],

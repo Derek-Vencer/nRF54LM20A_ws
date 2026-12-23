@@ -1,0 +1,337 @@
+"""Read-only battery recorder for nRF54LM20A Keyboard Test v0.1.34."""
+import csv
+import datetime as dt
+import re
+import time
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+FIELDS = ("u8v", "u8i", "u6v", "u6i", "vbus", "ibus")
+INTERVALS = (1, 5, 10, 30, 60)
+MODES = ("USB Charging", "USB Non-charging", "Wireless Discharge")
+PAIRS = {"Battery (U8)": ("u8v", "u8i"), "Charger (U6)": ("u6v", "u6i"),
+         "USB input (U6)": ("vbus", "ibus")}
+PATTERN = re.compile(r"\[POWER_SAMPLE\] t=(\d+) mode=(USB|WIRELESS_USB|BATTERY_REQUEST) ext=([01]) chg=([01]) "
+                     r"u8v=(\d+) u8i=(-?\d+) u6v=(-?\d+) u6i=(-?\d+) vbus=(-?\d+) ibus=(-?\d+) adc_t=(\d+) valid=([0-9a-fA-F]{2})(?![0-9a-fA-F])")
+
+def decode(line):
+    m = PATTERN.search(line)
+    if not m:
+        return None
+    t, mode, ext, chg, *rest = m.groups()
+    mask = int(rest[-1], 16)
+    if mask & ~63:
+        return None
+    if mode == "BATTERY_REQUEST":
+        if ext != "0" or chg != "0":
+            return None
+        category = MODES[2]
+        mask &= 3
+    else:
+        if ext != "1":
+            return None
+        category = MODES[0] if chg == "1" else MODES[1]
+    values = {k: int(v) if mask & (1 << i) else None
+              for i, (k, v) in enumerate(zip(FIELDS, rest[:6]))}
+    return dict(device_ms=int(t), mode=mode, category=category, external=int(ext),
+                charge_enabled=int(chg), adc_ms=int(rest[6]), valid=mask, **values)
+
+class RecordStore:
+    def __init__(self, interval=5):
+        self.interval = interval
+        self.rows = []
+        self.last = None
+        self.segment = 0
+        self.elapsed = 0.0
+        self.last_host = None
+    def boundary(self):
+        self.last = None
+        self.segment += 1
+    def append(self, sample, source):
+        if sample is None:
+            return False
+        s = dict(sample)
+        previous = self.last
+        if previous and source == previous["source"]:
+            delta = s["device_ms"] - previous["device_ms"]
+            if delta == 0:
+                return False
+            if delta < 0:
+                self.boundary()
+                previous = None
+            elif s["category"] == previous["category"] and delta < self.interval * 1000:
+                return False
+            else:
+                self.elapsed += delta / 1000
+                if s["category"] != previous["category"]:
+                    self.segment += 1
+                if s["adc_ms"] == previous["adc_ms"]:
+                    for k in FIELDS[2:]:
+                        s[k] = None
+                    s["valid"] &= 3
+        elif previous:
+            self.boundary()
+            previous = None
+        if previous is None and self.rows:
+            self.elapsed = self.rows[-1]["elapsed_s"] + max(0, time.monotonic() - self.last_host)
+        s.update(source=source, segment=self.segment, elapsed_s=self.elapsed,
+                 host_time=dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                 interval_s=self.interval)
+        self.last_host = time.monotonic()
+        self.rows.append(s)
+        self.last = s
+        return True
+    def export_csv(self, path):
+        fields = ("host_time", "elapsed_s", "device_ms", "segment", "source", "category", "mode",
+                  "external", "charge_enabled", "interval_s", "adc_ms", "valid", *FIELDS)
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(self.rows)
+
+class BatteryRecorder:
+    def __init__(self, parent, root, demo=False):
+        self.parent, self.root, self.demo = parent, root, demo
+        self.store = RecordStore()
+        self.running = False
+        self.tail = None
+        self.partial = b""
+        self.path = None
+        self.dirty = True
+        self.source = tk.StringVar(value="DEMO (simulated)" if demo else "USB HID")
+        self.interval = tk.StringVar(value="5")
+        self.mode = tk.StringVar(value=MODES[0])
+        self.measure = tk.StringVar(value="Battery (U8)")
+        self.status = tk.StringVar(value="Ready. Firmware v0.3.0.28+ required.")
+        self.metrics = tk.StringVar(value="Voltage --   Current --   Power --")
+        self.summary = tk.StringVar(value="No data")
+        controls = ttk.Frame(parent, padding=(14, 12))
+        controls.pack(fill="x")
+        ttk.Label(controls, text="Data source").pack(side="left")
+        self.src = ttk.Combobox(controls, textvariable=self.source, values=("DEMO (simulated)", "J-Link RTT file") if demo else ("USB HID", "J-Link RTT file"), state="readonly", width=16)
+        self.src.pack(side="left", padx=6)
+        ttk.Button(controls, text="Select RTT log", command=self.choose_file).pack(side="left", padx=3)
+        ttk.Label(controls, text="Interval (s)").pack(side="left", padx=(14,3))
+        self.intbox = ttk.Combobox(controls, textvariable=self.interval, values=INTERVALS, state="readonly", width=5)
+        self.intbox.pack(side="left", padx=3)
+        self.start_btn = ttk.Button(controls, text="Start recording", command=self.start, style="Accent.TButton")
+        self.start_btn.pack(side="left", padx=6)
+        ttk.Button(controls, text="Stop", command=self.stop).pack(side="left")
+        ttk.Button(controls, text="Clear", command=self.clear).pack(side="left", padx=3)
+        graph_controls = ttk.Frame(parent, padding=(14, 4))
+        graph_controls.pack(fill="x")
+        ttk.Label(graph_controls, text="View").pack(side="left")
+        self.modebox = ttk.Combobox(graph_controls, textvariable=self.mode, values=MODES, state="readonly", width=23)
+        self.modebox.pack(side="left", padx=6)
+        self.pairbox = ttk.Combobox(graph_controls, textvariable=self.measure, values=tuple(PAIRS), state="readonly", width=19)
+        self.pairbox.pack(side="left", padx=6)
+        self.modebox.bind("<<ComboboxSelected>>", self.on_mode)
+        self.pairbox.bind("<<ComboboxSelected>>", lambda _: self.redraw())
+        ttk.Button(graph_controls, text="Export CSV", command=self.csv).pack(side="right", padx=3)
+        ttk.Button(graph_controls, text="Export chart", command=self.export_chart).pack(side="right", padx=3)
+        ttk.Label(parent, textvariable=self.metrics, font=("Segoe UI", 19, "bold"), padding=(14, 8)).pack(anchor="w")
+        self.figure = None
+        try:
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+            self.figure = Figure(figsize=(10, 4), dpi=100, facecolor="#142233")
+            self.ax = self.figure.add_subplot(111)
+            self.right = self.ax.twinx()
+            self.plot = FigureCanvasTkAgg(self.figure, master=parent)
+            self.plot.get_tk_widget().pack(fill="both", expand=True, padx=14)
+            self.plot.mpl_connect("motion_notify_event", self.hover)
+        except ImportError:
+            ttk.Label(parent, text="Chart requires matplotlib. Install: py -3.11 -m pip install matplotlib", padding=20).pack(fill="both", expand=True)
+        ttk.Label(parent, textvariable=self.summary, padding=(14,6)).pack(anchor="w")
+        ttk.Label(parent, textvariable=self.status, padding=(14,6), wraplength=1050).pack(anchor="w")
+        self.redraw()
+        root.after(250, self.tick)
+    def on_mode(self, _=None):
+        wireless = self.mode.get() == MODES[2]
+        self.pairbox.configure(values=("Battery (U8)",) if wireless else tuple(PAIRS))
+        if wireless:
+            self.measure.set("Battery (U8)")
+        self.redraw()
+    def choose_file(self):
+        if self.running:
+            messagebox.showinfo("Battery recorder", "Stop recording before changing source.", parent=self.root)
+            return
+        path = filedialog.askopenfilename(parent=self.root, title="Select J-Link RTT Viewer log", filetypes=(("Log files", "*.txt *.log"), ("All files", "*.*")))
+        if path:
+            self.path = Path(path)
+            self.source.set("J-Link RTT file")
+            self.status.set(str(self.path))
+    def start(self):
+        if self.running:
+            return
+        self.store.interval = int(self.interval.get())
+        self.store.boundary()
+        if self.source.get() == "J-Link RTT file":
+            if not self.path:
+                self.choose_file()
+            if not self.path:
+                return
+            try:
+                self.tail = self.path.open("rb")
+                self.tail.seek(0, 2)
+                self.partial = b""
+                # Skip a partially written line at the selected start offset.
+                size = self.tail.tell()
+                if size:
+                    self.tail.seek(-1, 2)
+                    last = self.tail.read(1)
+                    if last != b"\n":
+                        self.partial = b"discard until newline "
+            except OSError as e:
+                self.status.set(str(e)); return
+        self.running = True
+        self.src.configure(state="disabled")
+        self.intbox.configure(state="disabled")
+        self.start_btn.configure(state="disabled")
+        self.status.set("Recording new firmware samples; no fabricated or repeated values.")
+    def stop(self):
+        self.running = False
+        if self.tail:
+            self.tail.close()
+            self.tail = None
+        self.src.configure(state="readonly")
+        self.intbox.configure(state="readonly")
+        self.start_btn.configure(state="normal")
+        self.status.set(f"Stopped. {len(self.store.rows)} records retained.")
+        self.redraw()
+    def clear(self):
+        if self.running:
+            self.stop()
+        if self.store.rows and not messagebox.askyesno("Clear recorder", "Clear recorded samples?", parent=self.root):
+            return
+        self.store = RecordStore(int(self.interval.get()))
+        self.redraw()
+    def feed(self, line, source="USB HID"):
+        if not self.running or self.source.get() != source:
+            return
+        if self.store.append(decode(line), source):
+            self.dirty = True
+            self.status.set(f"Recording: {len(self.store.rows)} samples | {source}")
+    def usb_disconnected(self):
+        if self.running and self.source.get() == 'USB HID':
+            self.store.boundary()
+            self.status.set('USB disconnected; waiting for new samples.')
+    def tick(self):
+        if self.running and self.tail:
+            try:
+                if self.path.stat().st_size < self.tail.tell():
+                    self.tail.seek(0); self.partial = b""; self.store.boundary()
+                data = self.tail.read(65536)
+                if data:
+                    parts = (self.partial + data).split(b"\n")
+                    self.partial = parts.pop()[-4096:]
+                    for line in parts:
+                        if not line.startswith(b"discard until newline "):
+                            self.feed(line.decode("utf-8", "replace"), "J-Link RTT file")
+            except OSError as e:
+                self.stop(); self.status.set(str(e))
+        if self.running and self.demo and self.source.get() == "DEMO (simulated)":
+            t = int(time.monotonic()*1000)
+            self.feed(f"[POWER_SAMPLE] t={t} mode=USB ext=1 chg=1 u8v=4010 u8i=400 u6v=4020 u6i=405 vbus=5100 ibus=420 adc_t={t} valid=3f", "DEMO (simulated)")
+        if self.dirty:
+            self.redraw()
+        self.root.after(250, self.tick)
+    def rows(self):
+        return [r for r in self.store.rows if r["category"] == self.mode.get()]
+    def redraw(self):
+        self.dirty = False
+        rows = self.rows()
+        v, i = PAIRS[self.measure.get()]
+        if rows:
+            r = rows[-1]
+            a, b = r[v], r[i]
+            power = "--" if a is None or b is None else f"{a*b/1e6:+.3f} W"
+            self.metrics.set(f"Voltage {'--' if a is None else f'{a/1000:.3f} V'}     Current {'--' if b is None else f'{b:+d} mA'}     Power {power}")
+        else:
+            self.metrics.set("Voltage --     Current --     Power --")
+        vs = [r[v] for r in rows if r[v] is not None]
+        cs = [r[i] for r in rows if r[i] is not None]
+        stats = lambda a: "--" if not a else f"{min(a):.0f} / {sum(a)/len(a):.1f} / {max(a):.0f}"
+        mah = wh = 0.0
+        for a,b in zip(rows,rows[1:]):
+            seconds = b["elapsed_s"]-a["elapsed_s"]
+            if (a["segment"]!=b["segment"] or a["source"]!=b["source"] or
+                seconds>max(a["interval_s"],b["interval_s"])*1.5 or
+                any(r[k] is None for r in (a,b) for k in (v,i))):
+                continue
+            mah += (a[i]+b[i])*seconds/7200
+            wh += (a[v]*a[i]+b[v]*b[i])*seconds/7.2e9
+        self.summary.set(f"{len(rows)} points | Voltage min/avg/max (mV): {stats(vs)} | Current (mA): {stats(cs)} | Integrated {mah:+.2f} mAh / {wh:+.3f} Wh")
+        if self.figure is None:
+            return
+        self.ax.clear(); self.right.clear()
+        for ax in (self.ax,self.right):
+            ax.set_facecolor("#142233")
+            ax.tick_params(colors="#c6d6e5")
+            for spine in ax.spines.values():spine.set_color("#536b80")
+        xs=[]; volts=[]; amps=[]
+        prev=None
+        for r in rows:
+            if prev and (r["segment"]!=prev["segment"] or r["elapsed_s"]-prev["elapsed_s"]>max(r["interval_s"],prev["interval_s"])*1.5):
+                xs.append(float("nan"));volts.append(float("nan"));amps.append(float("nan"))
+            xs.append(r["elapsed_s"])
+            volts.append(float("nan") if r[v] is None else r[v]/1000)
+            amps.append(float("nan") if r[i] is None else r[i])
+            prev=r
+        self.ax.plot(xs, volts, color="#55b5ff", linewidth=1.8, marker=".", markersize=3, label="Voltage")
+        self.right.plot(xs, amps, color="#f18b54", linewidth=1.8, marker=".", markersize=3, label="Current")
+        self.ax.set_title(f"{self.mode.get()} | {self.measure.get()}", color="#c6d6e5")
+        self.ax.set_xlabel("Elapsed time (s)", color="#c6d6e5")
+        self.ax.set_ylabel("Voltage (V)", color="#55b5ff")
+        self.right.set_ylabel("Current (mA)", color="#f18b54")
+        self.ax.grid(alpha=.20)
+        self.ax.legend(loc="upper left"); self.right.legend(loc="upper right")
+        self.figure.tight_layout()
+        self.plot.draw_idle()
+    def hover(self,event):
+        if event.xdata is None:
+            return
+        rows=self.rows()
+        if not rows:
+            return
+        r=min(rows,key=lambda r:abs(r["elapsed_s"]-event.xdata))
+        v,i=PAIRS[self.measure.get()]
+        self.status.set(f"Cursor {r['elapsed_s']:.1f}s | {r[v]} mV | {r[i]} mA | {r['mode']} | sample {r['device_ms']} ms")
+    def csv(self):
+        path=filedialog.asksaveasfilename(parent=self.root,defaultextension=".csv",filetypes=(("CSV","*.csv"),))
+        if path:
+            try:self.store.export_csv(path);self.status.set("Saved "+path)
+            except OSError as e:messagebox.showerror("Export CSV",str(e),parent=self.root)
+    def export_chart(self):
+        if self.figure is None:
+            messagebox.showerror("Export chart","Install matplotlib first.",parent=self.root);return
+        path=filedialog.asksaveasfilename(parent=self.root,defaultextension=".png",filetypes=(("PNG","*.png"),("SVG","*.svg")))
+        if path:
+            try:self.redraw();self.figure.savefig(path,dpi=160);self.status.set("Saved "+path)
+            except (OSError,ValueError) as e:messagebox.showerror("Export chart",str(e),parent=self.root)
+
+def selftest():
+    import tempfile
+    record="[POWER_SAMPLE] t=1000 mode=USB ext=1 chg=1 u8v=4000 u8i=400 u6v=4010 u6i=390 vbus=5100 ibus=450 adc_t=1000 valid=3f"
+    s=decode(record);assert s["category"]==MODES[0] and s["u8i"]==400 and s["ibus"]==450
+    store=RecordStore(5);assert store.append(s,"USB HID")
+    assert not store.append(decode(record.replace("t=1000","t=2000",1)),"USB HID")
+    assert store.append(decode(record.replace("t=1000","t=6000",1)),"USB HID")
+    assert store.rows[-1]["u6i"] is None
+    idle=decode(record.replace("chg=1","chg=0").replace("valid=3f","valid=37"))
+    assert idle["category"]==MODES[1] and idle["u6i"] is None
+    wireless=decode(record.replace("mode=USB ext=1 chg=1","mode=BATTERY_REQUEST ext=0 chg=0").replace("u8i=400","u8i=-125"))
+    assert wireless["category"]==MODES[2] and wireless["u8i"]==-125 and wireless["vbus"] is None
+    assert decode(record.replace("valid=3f","valid=ff")) is None
+    for interval in INTERVALS:
+        test=RecordStore(interval);assert test.append(s,'USB HID')
+        assert not test.append(s,'USB HID')
+        assert test.append(dict(s,device_ms=1000+interval*1000),'USB HID')
+        assert test.rows[-1]['elapsed_s']==interval
+    store.boundary();assert store.append(wireless,"J-Link RTT file")
+    with tempfile.TemporaryDirectory() as folder:
+        path=Path(folder)/"record.csv";store.export_csv(path)
+        with path.open(encoding="utf-8-sig") as f:
+            data=list(csv.DictReader(f));assert len(data)==3 and data[-1]["u8i"]=="-125"
+    print("[BATTERY_RECORDER_SELFTEST] PASS USB/RTT parser, mode routing, validity, signed current, cadence and CSV")
