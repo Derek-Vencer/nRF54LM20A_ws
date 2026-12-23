@@ -50,7 +50,7 @@ void rgb_lab_off(void)
     int rc=dark?0:power(false);
     state=rc?FAULT:IDLE;last_rc=rc;deadline=0;
     static_mode=multi_mode=false;scope=brightness=multi_count=0;
-    if(was_active)nrf54lm20a_usb_debug_printf("[RGB] OFF rc=%d",rc);
+    if(was_active)RGB_EVENT_LOG("[RGB] OFF rc=%d",rc);
 }
 bool rgb_lab_quiet(void){return rgb_fx_quiet()&&dark&&!busy_state()&&state!=LIT;}
 static void fail(int rc)
@@ -59,7 +59,7 @@ static void fail(int rc)
         int off=power(false);if(off)rc=off;
     }
     last_rc=rc;state=FAULT;deadline=0;
-    nrf54lm20a_usb_debug_printf("[RGB] FAIL rc=%d ack=%02x media=%02x",rc,ack,media);
+    RGB_EVENT_LOG("[RGB] FAIL rc=%d ack=%02x media=%02x",rc,ack,media);
 }
 void rgb_lab_init(void)
 {
@@ -77,7 +77,7 @@ void rgb_lab_init(void)
     ready=true;state=IDLE;saved_restore_pending=true;boot_pending=false;
     rgb_fx_load_settings(km_lab_active_profile());
     (void)chroma_reset_plan(&reset);
-    nrf54lm20a_usb_debug_printf("[RGB] READY; output off; GCC cap=%u",CHROMA_GCC_LAB);
+    RGB_EVENT_LOG("[RGB] READY; output off; GCC cap=%u",CHROMA_GCC_LAB);
 #ifdef NRF54LM20A_WIRELESS_FULL
     nrf54lm20a_usb_debug_printf("[RGB_RAIL] USB-only; normal PWM; original load limit; LCD disabled");
 #endif
@@ -178,7 +178,7 @@ void rgb_lab_service(bool link,bool idle,bool locked,bool retain)
          * Reload durable settings after cold start or a new USB session. */
         rgb_fx_load_settings(km_lab_active_profile());
         saved_restore_pending=false;boot_pending=true;profile_pending=false;
-        nrf54lm20a_usb_debug_printf("[RGB] POWER_ON_RESTORE P%u",km_lab_active_profile()+1);
+        RGB_EVENT_LOG("[RGB] POWER_ON_RESTORE P%u",km_lab_active_profile()+1);
     }
     if((rgb_fx_lock_active()||lamp_usb_active())&&(state==LIT||busy_state())){rgb_lab_off();return;}
     int64_t now=k_uptime_get();

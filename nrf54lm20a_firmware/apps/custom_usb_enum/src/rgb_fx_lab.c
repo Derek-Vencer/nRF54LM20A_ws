@@ -211,6 +211,11 @@ void rgb_fx_load_settings(unsigned int profile)
     }
     (void)fx_profiles_restore(&profiles,profiles.active,&s,&settings_scene,&shared);
     ++profile_revision;install_settings(&s,(profiles.saved_mask&(1u<<profiles.active))!=0);
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    RGB_EVENT_LOG("[RGB_FX] SETTINGS P%u enabled=%u mode=%u pct=%u saved=%u",
+        (unsigned)profiles.active+1u,(unsigned)s.enabled,(unsigned)s.general.mode,
+        (unsigned)s.general.pct,(unsigned)((profiles.saved_mask&(1u<<profiles.active))!=0));
+#endif
 }
 bool rgb_fx_select_profile(unsigned int profile)
 {
@@ -439,7 +444,7 @@ static int flush(bool first)
 static void safe_off(int err)
 {
     if(err==-ECANCELED)err=0;
-    if(err)nrf54lm20a_usb_debug_printf("[RGB_FX] FAIL rc=%d",err);
+    if(err)RGB_EVENT_LOG("[RGB_FX] FAIL rc=%d",err);
     for(;;){
         int rc=gpio_pin_set_dt(&sdb,0);
         int rail_rc=rgb_rail_off();if(!rc)rc=rail_rc;
@@ -454,7 +459,7 @@ static void safe_off(int err)
         if(!err)err=rc;
         k_msleep(100); /* do not release ownership unless SDB/clock are safe */
     }
-    nrf54lm20a_usb_debug_printf("[RGB_FX] OFF rc=%d",err);
+    RGB_EVENT_LOG("[RGB_FX] OFF rc=%d",err);
 }
 static void worker(void *a,void *b,void *c)
 {
@@ -581,7 +586,7 @@ static void worker(void *a,void *b,void *c)
             k_spin_unlock(&guard,k);
             if(first){
                 nrf54lm20a_usb_debug_printf("[RGB_MAP] id=%s positions=162 defaults=110",rgb_physical_map_id());
-                nrf54lm20a_usb_debug_printf("[RGB_FX] READY clock=%u fps=%u frame_ms=%u GCC=%u continuous=1",fast?400u:100u,cfg.fps,(unsigned int)duration,CHROMA_GCC_LAB);
+                RGB_EVENT_LOG("[RGB_FX] READY clock=%u fps=%u frame_ms=%u GCC=%u continuous=1",fast?400u:100u,cfg.fps,(unsigned int)duration,CHROMA_GCC_LAB);
             }
             first=false;
             /* Absolute deadlines with fractional ms accumulation; skip late slots. */

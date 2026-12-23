@@ -6,6 +6,13 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/kernel.h>
 #include "debug_hid.h"
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+#include <zephyr/sys/printk.h>
+/* Essential transition/error events remain visible with USB debug disabled. */
+#define RGB_EVENT_LOG(fmt, ...) printk(fmt "\n", __VA_ARGS__)
+#else
+#define RGB_EVENT_LOG(...) nrf54lm20a_usb_debug_printf(__VA_ARGS__)
+#endif
 
 /* Both RGB paths already serialize ownership through rgb_lab/rgb_fx.
  * SDB is held inactive for power-up/reset and lowered before boost-off.
@@ -37,7 +44,7 @@ static inline int rgb_rail_init(void)
     if(!gpio_is_ready_dt(&rgb_boost)||!gpio_is_ready_dt(&rgb_lcd))return -ENODEV;
     int rc=gpio_pin_configure_dt(&rgb_boost,GPIO_OUTPUT_INACTIVE);
     if(!rc)rc=gpio_pin_configure_dt(&rgb_lcd,GPIO_OUTPUT_INACTIVE);
-    nrf54lm20a_usb_debug_printf("[RGB_RAIL] INIT boost=OFF lcd=OFF rc=%d",rc);
+    RGB_EVENT_LOG("[RGB_RAIL] INIT boost=OFF lcd=OFF rc=%d",rc);
     return rc;
 }
 static inline int rgb_rail_on(void)
@@ -45,14 +52,14 @@ static inline int rgb_rail_on(void)
     if(!rgb_rail_allowed())return -ECANCELED;
     int rc=gpio_pin_set_dt(&rgb_lcd,0);
     if(!rc)rc=gpio_pin_set_dt(&rgb_boost,1);
-    nrf54lm20a_usb_debug_printf("[RGB_RAIL] DCDC_EN=1 lcd=OFF rc=%d",rc);
+    RGB_EVENT_LOG("[RGB_RAIL] DCDC_EN=1 lcd=OFF rc=%d",rc);
     /* Bench settling guard, not a voltage measurement. */
     return rc;
 }
 static inline int rgb_rail_off(void)
 {
     int rc=gpio_pin_set_dt(&rgb_boost,0);
-    nrf54lm20a_usb_debug_printf("[RGB_RAIL] DCDC_EN=0 rc=%d",rc);
+    RGB_EVENT_LOG("[RGB_RAIL] DCDC_EN=0 rc=%d",rc);
     return rc;
 }
 static inline bool rgb_probe_slot(unsigned int i){return i!=2u;}

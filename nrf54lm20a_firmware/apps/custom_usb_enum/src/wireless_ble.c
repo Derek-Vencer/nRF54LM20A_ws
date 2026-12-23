@@ -170,14 +170,16 @@ static int identities(void)
 }
 int wireless_ble_init(void)
 {
+    const char *stage="settings_subsys_init";
     int rc=settings_subsys_init();
-    if(!rc)rc=bt_settings_shared_register();
-    if(!rc)rc=bt_conn_auth_info_cb_register(&pairing_cb);
-    if(!rc)rc=hid_init();
-    if(!rc)rc=bt_enable(NULL);
-    if(!rc)rc=settings_load();
-    if(!rc)rc=identities();
+    if(!rc){stage="settings_register";rc=bt_settings_shared_register();}
+    if(!rc){stage="auth_callback";rc=bt_conn_auth_info_cb_register(&pairing_cb);}
+    if(!rc){stage="hid_init";rc=hid_init();}
+    if(!rc){stage="bt_enable";rc=bt_enable(NULL);}
+    if(!rc){stage="settings_load";rc=settings_load();}
+    if(!rc){stage="identities";rc=identities();}
     if(!rc){
+        stage="bond_check";
         int saved=bt_settings_shared_count_bonds();
         printk("[BT] STORED_BONDS=%d\n",saved);
         unsigned int counts[BT_CHANNELS];
@@ -185,7 +187,7 @@ int wireless_ble_init(void)
         if(saved<0||live!=saved)rc=saved<0?saved:-EIO;
     }
     initialized=!rc;
-    printk("[BT] INIT rc=%d channels=%u\n",rc,initialized?BT_CHANNELS:0u);
+    printk("[BT] INIT rc=%d channels=%u stage=%s\n",rc,initialized?BT_CHANNELS:0u,rc?stage:"ready");
     return rc;
 }
 struct bond_list { unsigned int count; int error; };

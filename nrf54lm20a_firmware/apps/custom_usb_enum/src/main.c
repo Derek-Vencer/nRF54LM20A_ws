@@ -646,7 +646,7 @@ int main(void)
     bool previous_usb_mode=false;
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
     bool previous_wireless_mode=false;
-    uint32_t ble_seen=UINT32_MAX;
+    uint32_t ble_seen=UINT32_MAX,previous_wireless_gates=UINT32_MAX;
     unsigned int usb_release_remaining=0;
 #endif
 #endif
@@ -661,12 +661,27 @@ int main(void)
         bool wireless_mode=false,wireless_ready=false;
         (void)wireless_ready;
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
-        wireless_mode=wireless_ble_available()&&wireless_power_transport_allowed(now)&&
-                      !dfu_usb_locked()&&!dfu_usb_input_owned();
-        atomic_set(&rgb_wireless_supply,wireless_mode?(wireless_input_vbus_present()?2:1):0);
-        km_lab_wireless_enable(wireless_mode);
+        bool power_ok=wireless_power_transport_allowed(now);
+        bool ble_ok=wireless_ble_available();
+        bool dfu_locked=dfu_usb_locked(),dfu_owned=dfu_usb_input_owned();
+        bool vbus=wireless_input_vbus_present(),sw=wireless_input_wireless_switch();
+        wireless_mode=wl_local_allowed(power_ok,dfu_locked,dfu_owned);
+        bool ble_mode=wl_ble_allowed(wireless_mode,ble_ok);
+        atomic_val_t supply=wireless_mode?(vbus?2:1):0;
+        if(atomic_set(&rgb_wireless_supply,supply)!=supply&&supply)
+            rgb_lab_request_saved_restore();
+        km_lab_wireless_enable(ble_mode);
         wireless_ble_service();
-        wireless_ready=wireless_mode&&wireless_ble_ready();
+        wireless_ready=ble_mode&&wireless_ble_ready();
+        uint32_t gates=(uint32_t)sw|((uint32_t)vbus<<1)|((uint32_t)power_ok<<2)|
+            ((uint32_t)ble_ok<<3)|((uint32_t)dfu_locked<<4)|((uint32_t)dfu_owned<<5)|
+            ((uint32_t)wireless_mode<<6)|((uint32_t)wireless_ready<<7);
+        if(gates!=previous_wireless_gates){
+            previous_wireless_gates=gates;
+            printk("[WIRELESS_GATE] sw=%u vbus=%u power=%u ble=%u dfu_locked=%u dfu_owned=%u local=%u ready=%u\n",
+                (unsigned)sw,(unsigned)vbus,(unsigned)power_ok,(unsigned)ble_ok,
+                (unsigned)dfu_locked,(unsigned)dfu_owned,(unsigned)wireless_mode,(unsigned)wireless_ready);
+        }
         if(wireless_mode!=previous_wireless_mode){
             nrf54lm20a_encoder_gpio_service(false,now);
             nrf54lm20a_matrix_gpio_service(false,now);
@@ -694,7 +709,7 @@ int main(void)
             if(keyboard_mode&&!atomic_get(&fault))rgb_lab_request_saved_restore();
             if(wireless_mode)rgb_lab_request_saved_restore();
 #endif
-            nrf54lm20a_usb_debug_printf("[WIRELESS_MODE] USB_KEYBOARD=%u BLE=%u",(unsigned)keyboard_mode,(unsigned)wireless_mode);
+            nrf54lm20a_usb_debug_printf("[WIRELESS_MODE] USB_KEYBOARD=%u LOCAL=%u",(unsigned)keyboard_mode,(unsigned)wireless_mode);
         }
 #endif
         if(current!=seen&&wireless_mode){
@@ -835,7 +850,7 @@ int main(void)
                 if(!wireless_ready)km_lab_sent(); /* no offline replay */
                 else if(!wireless_ble_send(canonical,n))km_lab_sent();
             }
-            km_lab_wireless_service();
+            if(ble_mode)km_lab_wireless_service();
         }
 #endif
 #if NRF54LM20A_USB_DEBUG
@@ -863,7 +878,7 @@ int main(void)
         lamp_usb_link(keyboard_mode&&dfu_lab_link_ok((uint32_t)current)&&!dfu_usb_locked());
         uint8_t lock_mask=keyboard_mode&&dfu_lab_link_ok((uint32_t)current)?(uint8_t)(atomic_get(&leds)&7u):0u;
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
-        if(wireless_mode)lock_mask=wireless_ble_leds();
+        if(wireless_ready)lock_mask=wireless_ble_leds();
 #endif
         km_lab_lock_sync(lock_mask);
         rgb_lab_service(wireless_mode||(keyboard_mode&&dfu_lab_link_ok((uint32_t)current)),

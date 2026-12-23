@@ -5,6 +5,12 @@
 
 /* Pure policy; caller supplies debounced physical edges and time.
  * USB, transition, invalid power or DFU must pass enable=false. */
+/* Local rendering/input may run without a usable BLE stack. Neither may
+ * bypass qualified power or exclusive DFU ownership. */
+static inline bool wl_local_allowed(bool power,bool dfu_locked,bool dfu_owned)
+{ return power&&!dfu_locked&&!dfu_owned; }
+static inline bool wl_ble_allowed(bool local,bool available)
+{ return local&&available; }
 #define WL_CH_COUNT 5u
 #define WL_CH_RF 4u
 #define WL_CH_HOLD_MS 5000u

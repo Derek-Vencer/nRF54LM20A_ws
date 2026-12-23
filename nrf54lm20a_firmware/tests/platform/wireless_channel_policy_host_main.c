@@ -3,6 +3,14 @@
 #include <stdio.h>
 int main(void)
 {
+    /* All combinations: BLE failure cannot gate local RGB, but power and
+     * either DFU lock always gate both. */
+    for(unsigned i=0;i<16;++i){
+        bool power=(i&1u)!=0,locked=(i&2u)!=0,owned=(i&4u)!=0,ble=(i&8u)!=0;
+        bool local=wl_local_allowed(power,locked,owned);
+        assert(local==(power&&!locked&&!owned));
+        assert(wl_ble_allowed(local,ble)==(power&&!locked&&!owned&&ble));
+    }
     struct wl_ch_policy p;wl_ch_init(&p);
     assert(wl_ch_edge(&p,0,2,3,true,0)==WL_CH_NONE);
     assert(!wl_ch_indicator_active(&p));
