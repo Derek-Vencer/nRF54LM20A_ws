@@ -1,6 +1,7 @@
 /* Dedicated low-priority worker. Legacy diagnostic and fast engine never own
  * the bus or SDB simultaneously. Main loop never waits for I2C or worker. */
 #include "rgb_fx_lab.h"
+#include "lamp_usb.h"
 #include "wireless_rgb_rail.h"
 #include "rgb_fx.h"
 #include "rgb_profile.h"
@@ -67,6 +68,7 @@ static uint32_t profile_revision;
 static uint8_t lock_colors[3][3]={{4,4,4},{4,4,4},{4,4,4}};
 static uint8_t lock_targets[FX_S][FX_R],lock_mask;
 static bool lock_active;
+void rgb_fx_host_changed(void){k_sem_give(&wake); }
 static bool lock_valid(const uint8_t c[3])
 {
     return c[0]<5u&&c[1]<5u&&c[2]<5u;
@@ -90,7 +92,7 @@ bool rgb_fx_lock_active(void)
 bool rgb_fx_lock_start_needed(void)
 {
     k_spinlock_key_t k=k_spin_lock(&guard);
-    bool active=lock_active&&state==FX_IDLE&&!last_error;
+    bool active=(lock_active||lamp_usb_active())&&state==FX_IDLE&&!last_error;
     k_spin_unlock(&guard,k);return active;
 }
 int rgb_fx_lock_api(const uint8_t *q,size_t len,uint8_t out[32],bool can_save)
@@ -107,7 +109,7 @@ int rgb_fx_lock_api(const uint8_t *q,size_t len,uint8_t out[32],bool can_save)
     }
     memset(out,0,32);memcpy(out,"LK\x01",3);out[3]=RGB_LOCK_CONFIG;out[4]=p;
     if(p>=1u&&p<=3u)memcpy(out+5,lock_colors[p-1u],3);
-    out[8]=lock_mask;out[9]=100u;sys_put_le32((uint32_t)rc,out+16);
+    out[8]=lock_mask;out[9]=100u;out[10]=lamp_usb_active()?2u:1u;sys_put_le32((uint32_t)rc,out+16);
     return 1;
 }
 static void decode_power(struct fx_power_config *p,const uint8_t d[7])
@@ -244,7 +246,7 @@ bool rgb_fx_boot(void)
 {
     int64_t now=k_uptime_get();
     k_spinlock_key_t k=k_spin_lock(&guard);
-    bool ready=state==FX_IDLE,launch=ready&&(rgb_enabled||lock_active);
+    bool ready=state==FX_IDLE,launch=ready&&(rgb_enabled||lock_active||lamp_usb_active());
     struct fx_config next=config;
     if(launch)start_session(&next,now);
     k_spin_unlock(&guard,k);
@@ -281,7 +283,7 @@ void rgb_fx_user_off(void)
 {
     k_spinlock_key_t k=k_spin_lock(&guard);
     if(rgb_enabled){rgb_enabled=false;settings_saved=false;}
-    factory_notice=false;bool keep=lock_active;
+    factory_notice=false;bool keep=lock_active||lamp_usb_active();
     k_spin_unlock(&guard,k);
     if(keep)k_sem_give(&wake);else rgb_fx_stop();
 }
@@ -472,9 +474,10 @@ static void worker(void *a,void *b,void *c)
             key_events=key_pending_count;memcpy(key_batch,key_pending,key_events*sizeof(key_batch[0]));key_pending_count=0;
             uint8_t lock_frame[FX_S][FX_R];memcpy(lock_frame,lock_targets,sizeof(lock_frame));
             bool general_on=rgb_enabled,lock_on=lock_active;
-            bool stop=atomic_get(&cancelled)||(!general_on&&!lock_on);
+            bool stop=atomic_get(&cancelled);
             k_spin_unlock(&guard,k);
-            if(stop||!rgb_rail_allowed()){rc=0;break;}
+            bool host_on=lamp_usb_active();
+            if(stop||(!general_on&&!lock_on&&!host_on)||!rgb_rail_allowed()){rc=0;break;}
             /* Reconfigure only between complete I2C frames; preserve the latched
              * image, phase and event bank. Any failure follows fail-dark cleanup. */
             if((cfg.fast!=0)!=fast){
@@ -518,6 +521,8 @@ static void worker(void *a,void *b,void *c)
                 if(key_on)fx_keypress_mix(&desired,&snapshot,&key_bank,now);
             }
             if(!general_on&&!notice)memset(&desired,0,sizeof(desired));
+            /* Windows replaces background only; protected lock pixels are applied last. */
+            (void)lamp_usb_snapshot(&desired);
             bool limited=fx_lock_overlay(&desired,lock_frame);
             rc=flush(first);if(rc)break;
             int64_t duration=k_uptime_get()-begin;

@@ -32,6 +32,7 @@
 #endif
 #if NRF54LM20A_RGB_LAB
 #include "rgb_lab.h"
+#include "lamp_usb.h"
 #endif
 #endif
 #endif
@@ -117,6 +118,53 @@ USBD_CONFIGURATION_DEFINE(enum_hs, 0, NRF54LM20A_USB_POWER_MA / 2, NULL);
 static const struct device *const udc_dev = DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0));
 static const struct device *const hid_dev = DEVICE_DT_GET(DT_NODELABEL(hid_dev_0));
 #if NRF54LM20A_RAW_API
+#if NRF54LM20A_RGB_LAB
+BUILD_ASSERT(DT_NUM_INST_STATUS_OKAY(zephyr_hid_device) == 4);
+#if DT_SAME_NODE(DT_INST(0, zephyr_hid_device), DT_NODELABEL(hid_dev_0))
+#define KBD_CLASS "hid_0"
+#elif DT_SAME_NODE(DT_INST(1, zephyr_hid_device), DT_NODELABEL(hid_dev_0))
+#define KBD_CLASS "hid_1"
+#elif DT_SAME_NODE(DT_INST(2, zephyr_hid_device), DT_NODELABEL(hid_dev_0))
+#define KBD_CLASS "hid_2"
+#elif DT_SAME_NODE(DT_INST(3, zephyr_hid_device), DT_NODELABEL(hid_dev_0))
+#define KBD_CLASS "hid_3"
+#else
+#error "Missing HID node"
+#endif
+#if DT_SAME_NODE(DT_INST(0, zephyr_hid_device), DT_NODELABEL(hid_debug))
+#define DEBUG_CLASS "hid_0"
+#elif DT_SAME_NODE(DT_INST(1, zephyr_hid_device), DT_NODELABEL(hid_debug))
+#define DEBUG_CLASS "hid_1"
+#elif DT_SAME_NODE(DT_INST(2, zephyr_hid_device), DT_NODELABEL(hid_debug))
+#define DEBUG_CLASS "hid_2"
+#elif DT_SAME_NODE(DT_INST(3, zephyr_hid_device), DT_NODELABEL(hid_debug))
+#define DEBUG_CLASS "hid_3"
+#else
+#error "Missing HID node"
+#endif
+#if DT_SAME_NODE(DT_INST(0, zephyr_hid_device), DT_NODELABEL(hid_raw_api))
+#define RAW_API_CLASS "hid_0"
+#elif DT_SAME_NODE(DT_INST(1, zephyr_hid_device), DT_NODELABEL(hid_raw_api))
+#define RAW_API_CLASS "hid_1"
+#elif DT_SAME_NODE(DT_INST(2, zephyr_hid_device), DT_NODELABEL(hid_raw_api))
+#define RAW_API_CLASS "hid_2"
+#elif DT_SAME_NODE(DT_INST(3, zephyr_hid_device), DT_NODELABEL(hid_raw_api))
+#define RAW_API_CLASS "hid_3"
+#else
+#error "Missing HID node"
+#endif
+#if DT_SAME_NODE(DT_INST(0, zephyr_hid_device), DT_NODELABEL(hid_lamp))
+#define LAMP_CLASS "hid_0"
+#elif DT_SAME_NODE(DT_INST(1, zephyr_hid_device), DT_NODELABEL(hid_lamp))
+#define LAMP_CLASS "hid_1"
+#elif DT_SAME_NODE(DT_INST(2, zephyr_hid_device), DT_NODELABEL(hid_lamp))
+#define LAMP_CLASS "hid_2"
+#elif DT_SAME_NODE(DT_INST(3, zephyr_hid_device), DT_NODELABEL(hid_lamp))
+#define LAMP_CLASS "hid_3"
+#else
+#error "Missing HID node"
+#endif
+#else
 BUILD_ASSERT(DT_NUM_INST_STATUS_OKAY(zephyr_hid_device) == 3);
 #if DT_SAME_NODE(DT_INST(0, zephyr_hid_device), DT_NODELABEL(hid_dev_0))
 #define KBD_CLASS "hid_0"
@@ -141,6 +189,7 @@ BUILD_ASSERT(DT_SAME_NODE(DT_INST(2, zephyr_hid_device), DT_NODELABEL(hid_debug)
 #else
 #define RAW_API_CLASS "hid_2"
 BUILD_ASSERT(DT_SAME_NODE(DT_INST(2, zephyr_hid_device), DT_NODELABEL(hid_raw_api)));
+#endif
 #endif
 #elif NRF54LM20A_USB_DEBUG
 BUILD_ASSERT(DT_NUM_INST_STATUS_OKAY(zephyr_hid_device) == 2);
@@ -308,6 +357,9 @@ static void usb_msg(struct usbd_context *const ctx, const struct usbd_msg *const
         }
         break;
     case USBD_MSG_VBUS_REMOVED:
+#if NRF54LM20A_RGB_LAB
+        lamp_usb_link(false);
+#endif
 #ifdef NRF54LM20A_WIRELESS_POWER_LAB
         wireless_power_usb_removed_notify();
 #endif
@@ -327,6 +379,9 @@ static void usb_msg(struct usbd_context *const ctx, const struct usbd_msg *const
         }
         break;
     case USBD_MSG_RESET:
+#if NRF54LM20A_RGB_LAB
+        lamp_usb_link(false);
+#endif
 #if NRF54LM20A_RAW_API
         raw_api_hid_invalidate();
 #endif
@@ -359,6 +414,9 @@ static void usb_msg(struct usbd_context *const ctx, const struct usbd_msg *const
         break;
     case USBD_MSG_UDC_ERROR:
     case USBD_MSG_STACK_ERROR:
+#if NRF54LM20A_RGB_LAB
+        lamp_usb_link(false);
+#endif
         atomic_set(&fault, 1);
         printk("[USB] ERROR type=%d status=%d\n", (int)msg->type, msg->status);
         break;
@@ -400,7 +458,12 @@ static int usb_start(void)
      * This lab exposes independent HID interface(s), with no IAD.
      * Class is defined by the interface descriptor, not the device. */
     CHECK_STEP(usbd_device_set_code_triple(&enum_usbd, USBD_SPEED_FS, 0, 0, 0));
+#if NRF54LM20A_RGB_LAB
+    CHECK_STEP(lamp_usb_register());
+    CHECK_STEP(usbd_device_set_bcd_device(&enum_usbd, 0x0262));
+#else
     CHECK_STEP(usbd_device_set_bcd_device(&enum_usbd, 0x0261));
+#endif
 #if NRF54LM20A_USB_ENUM_HS
     if (usbd_caps_speed(&enum_usbd) != USBD_SPEED_HS) {
         printk("[USB] HS requested but controller lacks HS capability\n");
@@ -415,6 +478,9 @@ static int usb_start(void)
 #if NRF54LM20A_RAW_API
     CHECK_STEP(usbd_register_class(&enum_usbd, RAW_API_CLASS, USBD_SPEED_HS, 1));
 #endif
+#if NRF54LM20A_RGB_LAB
+    CHECK_STEP(usbd_register_class(&enum_usbd, LAMP_CLASS, USBD_SPEED_HS, 1));
+#endif
 #endif
     CHECK_STEP(usbd_add_configuration(&enum_usbd, USBD_SPEED_FS, &enum_fs));
     CHECK_STEP(usbd_register_class(&enum_usbd, KBD_CLASS, USBD_SPEED_FS, 1));
@@ -424,7 +490,10 @@ static int usb_start(void)
 #if NRF54LM20A_RAW_API
     CHECK_STEP(usbd_register_class(&enum_usbd, RAW_API_CLASS, USBD_SPEED_FS, 1));
 #endif
-    printk("[USB] class=00/00/00 bcdDevice=0261 kbd_poll_us=1000 debug=%d\n", NRF54LM20A_USB_DEBUG);
+#if NRF54LM20A_RGB_LAB
+    CHECK_STEP(usbd_register_class(&enum_usbd, LAMP_CLASS, USBD_SPEED_FS, 1));
+#endif
+    printk("[USB] class=00/00/00 kbd_poll_us=1000 debug=%d lamp=%d\n", NRF54LM20A_USB_DEBUG,NRF54LM20A_RGB_LAB);
     usbd_self_powered(&enum_usbd, false);
     CHECK_STEP(usbd_msg_register_cb(&enum_usbd, usb_msg));
     CHECK_STEP(usbd_init(&enum_usbd));
@@ -707,6 +776,7 @@ int main(void)
 #if NRF54LM20A_USB_DFU
         dfu_usb_service(dfu_lab_link_ok((uint32_t)current),raw_api_hid_tx_idle()&&!atomic_get(&busy),(uint32_t)current);
 #if NRF54LM20A_RGB_LAB
+        lamp_usb_link(keyboard_mode&&dfu_lab_link_ok((uint32_t)current)&&!dfu_usb_locked());
         km_lab_lock_sync(keyboard_mode&&dfu_lab_link_ok((uint32_t)current)?(uint8_t)(atomic_get(&leds)&7u):0u);
         rgb_lab_service(keyboard_mode&&dfu_lab_link_ok((uint32_t)current),km_lab_dfu_idle()&&!atomic_get(&busy),dfu_usb_locked(),
             keyboard_mode&&atomic_get(&rgb_vbus_removed)==rgb_seen_removal&&!atomic_get(&fault));

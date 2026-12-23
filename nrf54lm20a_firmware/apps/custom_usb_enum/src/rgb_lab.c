@@ -1,5 +1,6 @@
 #include "rgb_lab.h"
 #include "rgb_fx_lab.h"
+#include "lamp_usb.h"
 #include "rgb_resume.h"
 #include "wireless_rgb_rail.h"
 #include "keymap_hid_lab.h"
@@ -179,7 +180,7 @@ void rgb_lab_service(bool link,bool idle,bool locked,bool retain)
         saved_restore_pending=false;boot_pending=true;profile_pending=false;
         nrf54lm20a_usb_debug_printf("[RGB] POWER_ON_RESTORE P%u",km_lab_active_profile()+1);
     }
-    if(rgb_fx_lock_active()&&(state==LIT||busy_state())){rgb_lab_off();return;}
+    if((rgb_fx_lock_active()||lamp_usb_active())&&(state==LIT||busy_state())){rgb_lab_off();return;}
     int64_t now=k_uptime_get();
     if(state==LIT){
         if(now>=deadline){
@@ -328,8 +329,8 @@ int rgb_lab_api(const uint8_t *q,size_t len,uint8_t out[32],bool idle,bool locke
     if(cmd==RGB_INFO){}
     else if(cmd==RGB_OFF){
         if(len==32u&&q[30]==0xa9u&&!rgb_fx_profile_guard(q,len))rc=-ESTALE;
-        else if(!configured)rc=-ENODEV;else {if(!locked&&!dfu_paused)rgb_fx_user_off();if(locked||dfu_paused||!rgb_fx_lock_active())rgb_lab_off();rc=last_rc;}
-    }else if(rgb_fx_lock_active())rc=-EBUSY;
+        else if(!configured)rc=-ENODEV;else {if(!locked&&!dfu_paused)rgb_fx_user_off();if(locked||dfu_paused||(!rgb_fx_lock_active()&&!lamp_usb_active()))rgb_lab_off();rc=last_rc;}
+    }else if(rgb_fx_lock_active()||lamp_usb_active())rc=-EBUSY;
     else if(!ready)rc=-ENODEV;
     else if(!link_up||!idle||locked||dfu_paused||busy_state()||!rgb_fx_quiet())rc=-EBUSY;
     else if(cmd==RGB_PIXEL&&(len<8||q[2]>2||chroma_pixel_plan(&plan,q[2]==2?6:12,q[3],q[4],q[5],q[6],q[7])))rc=-EINVAL;
