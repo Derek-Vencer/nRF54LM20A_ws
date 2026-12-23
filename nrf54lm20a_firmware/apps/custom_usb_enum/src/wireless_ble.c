@@ -277,7 +277,10 @@ void wireless_ble_request(enum wl_ch_event e,uint8_t channel)
     if(!atomic_get(&enabled)||channel>WL_CH_RF)return;
     if(e!=WL_CH_SELECT&&e!=WL_CH_PAIR&&e!=WL_CH_RF_RESERVED&&e!=WL_CH_PAIR_TIMEOUT)return;
     requested_channel=channel;requested_event=e;pending=true;
-    printk("[BT] REQUEST channel=%u action=%d\n",(unsigned)channel+1u,(int)e);
+    const char *action=e==WL_CH_PAIR?"PAIR":e==WL_CH_SELECT?"SELECT":
+        e==WL_CH_RF_RESERVED?"RF_RESERVED":"PAIR_TIMEOUT";
+    if(channel==WL_CH_RF)printk("[BT] REQUEST RF action=%s\n",action);
+    else printk("[BT] REQUEST BT%u action=%s\n",(unsigned)channel+1u,action);
     identity_wait=false;
     awaiting_pair=false;
     pair_candidate=-1;
@@ -339,6 +342,7 @@ void wireless_ble_service(void)
         if(rc)atomic_clear(&pairing);
         retry_at=k_uptime_get()+1000;
         printk("[BT] %s BT%u rc=%d\n",pair?"PAIR":"SELECT",id,rc);
+        if(!pair&&rc==-ENOENT)printk("[BT] SELECT_UNBONDED BT%u; long press to pair\n",id);
         if(rc&&pair)atomic_set(&selected_id,0);
         return;
     }

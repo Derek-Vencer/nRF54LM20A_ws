@@ -8,6 +8,7 @@
 static struct wl_ch_policy channels;
 #endif
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/printk.h>
 #include "debug_hid.h"
 #include <errno.h>
 #include <string.h>
@@ -25,6 +26,7 @@ static uint32_t test_seq,rotary_pulses,rotary_skips,rotary_drops,rotary_invalid;
 #if NRF54LM20A_KEYMAP_STORAGE
 #include "keymap_nv.h"
 #include "factory_hold.h"
+#include "factory_request.h"
 #if NRF54LM20A_USB_DFU
 #include "dfu_usb.h"
 #if NRF54LM20A_RGB_LAB
@@ -229,8 +231,12 @@ static int init_factory_map(struct km_state *k)
 static int perform_factory_reset(void)
 {
     if(!factory_allowed())return -EBUSY;
+    int64_t started=k_uptime_get();
+    printk("[FACTORY] BEGIN\n");
     int rc=init_factory_map(&reset_state);
+    printk("[FACTORY] MAP rc=%d\n",rc);
     if(!rc)rc=km_nv_factory(&reset_state);
+    printk("[FACTORY] NV rc=%d elapsed_ms=%u\n",rc,(unsigned)(k_uptime_get()-started));
     if(!rc){
         keymap=reset_state;km_macro_init(&macro);km_mt_init(&modtap);
         nkro_policy_init(&nkro,true,0);atomic_set(&wire_nkro,1);km_lab_reset();
@@ -238,6 +244,7 @@ static int perform_factory_reset(void)
         rgb_lab_factory_reset();
 #endif
     }
+    printk("[FACTORY] END rc=%d elapsed_ms=%u\n",rc,(unsigned)(k_uptime_get()-started));
     return rc;
 }
 #endif
@@ -576,6 +583,18 @@ int km_lab_api(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE])
 #if NRF54LM20A_KEYMAP_STORAGE
     if(q&&out&&len>=2u&&len<=RAW_API_SIZE&&q[0]==0xfau&&q[1]==KM_NKRO_STATUS)
         return nkro_api(q,len,out); /* read allowed in DFU, SET independently gated */
+    if(q&&out&&len>=2u&&len<=RAW_API_SIZE&&q[0]==0xfau&&q[1]==KM_NV_FACTORY_RESET){
+        /* Always return NV status, including DFU/pause rejection. Never
+         * fall through to the generic negative-return/drop path. */
+        bool allowed=factory_allowed(),idle=storage_idle();
+        int result=factory_request_status(q,len,allowed,idle);
+        printk("[FACTORY] REQUEST allowed=%u idle=%u rc=%d\n",
+            (unsigned)allowed,(unsigned)idle,result);
+        if(!result)result=perform_factory_reset();
+        km_nv_reply(&keymap,result,out);
+        printk("[FACTORY] REPLY rc=%d\n",result);
+        return 1;
+    }
 #endif
 #if NRF54LM20A_USB_DFU
     if(q&&out&&len>=2&&len<=RAW_API_SIZE&&q[0]==0xfa){
@@ -659,17 +678,7 @@ int km_lab_api(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE])
         if(q[1]==RAW_API_KEY_SET&&len>=8&&q[4]==KM_ROTARY_R&&q[5]<KM_ROTARY_S_COUNT&&
            !km_rotary_valid((km_action)(((uint16_t)q[6]<<8)|q[7]),q[3]))return -EINVAL;
 #endif
-        if(q[1]==KM_NV_FACTORY_RESET){
-            /* Explicit extension guard: FA 03 4E 56 01. Older legacy
-             * reset packets must not reset this project's keymap. */
-            int result=-EINVAL;
-            if(len>=5&&q[2]=='N'&&q[3]=='V'&&q[4]==1){
-                result=-EBUSY;
-                if(storage_idle()&&factory_allowed())result=perform_factory_reset();
-            }
-            km_nv_reply(&keymap,result,out);
-            return 1;
-        }
+
     }
     uint8_t old_profile=keymap.profile,old_forced=keymap.forced_layer;
     uint32_t old_socd_revision=keymap.socd.revision;

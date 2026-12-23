@@ -16,6 +16,7 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/usb/class/usbd_hid.h>
 #include <zephyr/usb/usbd.h>
@@ -42,7 +43,7 @@ static atomic_t busy, fault, received, dropped, accepted, rejected, sent, comple
 UDC_STATIC_BUF_DEFINE(tx, RAW_API_SIZE);
 static uint8_t pending[RAW_API_SIZE];
 static uint32_t pending_generation;
-static bool pending_valid; /* main loop owns this, not USB callbacks */
+static bool pending_valid,pending_factory; /* main loop owns these, not USB callbacks */
 static uint32_t snapshot(bool *is_ready)
 {
     k_spinlock_key_t key=k_spin_lock(&lock);
@@ -120,7 +121,10 @@ void raw_api_hid_service(bool active)
 {
     bool rdy;
     uint32_t g=snapshot(&rdy);
-    if(pending_valid&&(!active||!rdy||g!=pending_generation))pending_valid=false;
+    if(pending_valid&&(!active||!rdy||g!=pending_generation)){
+        if(pending_factory)printk("[FACTORY] TX_DROP link/epoch changed\n");
+        pending_valid=false;pending_factory=false;
+    }
     if(!active||!rdy||atomic_get(&fault))return;
     /* Process a bounded number per main loop; retain FIFO ordering.
      * No profile/keymap mutations in USB callbacks. */
@@ -169,17 +173,22 @@ void raw_api_hid_service(bool active)
             nrf54lm20a_usb_debug_printf("[API] reject cmd=%02x rc=%d",r.bytes[1],rc);
         }else{
             atomic_inc(&accepted);
-            if(rc==1){pending_valid=true;pending_generation=r.generation;}
+            if(rc==1){
+                pending_valid=true;pending_generation=r.generation;
+                pending_factory=r.bytes[0]==0xfa&&r.bytes[1]==0x03;
+            }
         }
     }
     if(!pending_valid||!atomic_cas(&busy,0,1))return;
     if(snapshot(&rdy)!=pending_generation||!rdy){
-        atomic_clear(&busy);pending_valid=false;return;
+        if(pending_factory)printk("[FACTORY] TX_DROP generation changed\n");
+        atomic_clear(&busy);pending_valid=false;pending_factory=false;return;
     }
     memcpy(tx,pending,RAW_API_SIZE);
     int rc=hid_device_submit_report(dev_api,RAW_API_SIZE,tx);
     if(rc){atomic_clear(&busy);atomic_inc(&retry);return;}
-    pending_valid=false;atomic_inc(&sent);
+    if(pending_factory)printk("[FACTORY] TX_SUBMIT_OK\n");
+    pending_valid=false;pending_factory=false;atomic_inc(&sent);
 }
 void raw_api_hid_status(void)
 {
