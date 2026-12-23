@@ -3,7 +3,7 @@
 #include "wireless_ble.h"
 #include "bt_settings_shared.h"
 #include "keymap_hid_lab.h"
-#include "debug_hid.h"
+#include <zephyr/sys/printk.h>
 #include <errno.h>
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -95,7 +95,7 @@ static int hid_init(void)
 static void connected(struct bt_conn *c,uint8_t err)
 {
     atomic_clear(&advertising);
-    if(err)return;
+    if(err){printk("[BT] CONNECT_FAIL rc=%u\n",(unsigned)err);return;}
     if(!selected_peer(c)||bt_hids_connected(&wl_hids,c)){
         (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);return;
     }
@@ -104,12 +104,13 @@ static void connected(struct bt_conn *c,uint8_t err)
     k_spinlock_key_t k=k_spin_lock(&lock);
     peer=bt_conn_ref(c);atomic_inc(&link_epoch);
     k_spin_unlock(&lock,k);
+    printk("[BT] CONNECT BT%d\n",(int)atomic_get(&selected_id));
     if(bt_conn_set_security(c,BT_SECURITY_L2))
         (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 }
 static void disconnected(struct bt_conn *c,uint8_t reason)
 {
-    ARG_UNUSED(reason);
+    printk("[BT] DISCONNECT reason=0x%02x\n",(unsigned)reason);
     struct bt_conn *old=NULL;
     k_spinlock_key_t k=k_spin_lock(&lock);
     if(peer==c){old=peer;peer=NULL;atomic_clear(&secured);
@@ -121,6 +122,7 @@ static void security_changed(struct bt_conn *c,bt_security_t level,enum bt_secur
 {
     if(!selected_peer(c))return;
     atomic_set(&secured,!err&&level>=BT_SECURITY_L2);atomic_inc(&link_epoch);
+    printk("[BT] SECURITY BT%d level=%u err=%d\n",(int)atomic_get(&selected_id),(unsigned)level,(int)err);
     if(err||level<BT_SECURITY_L2)(void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 }
 BT_CONN_CB_DEFINE(wl_callbacks)={
@@ -131,12 +133,12 @@ static void pairing_complete(struct bt_conn *c,bool bonded)
     if(bonded&&selected_peer(c)&&atomic_cas(&pairing,1,0)){
         int id=(int)atomic_get(&selected_id);
         atomic_set(&paired_channel,id-1);
-        nrf54lm20a_usb_debug_printf("[BT] BONDED BT%d",id);
+        printk("[BT] BONDED BT%d\n",id);
     }
 }
 static void pairing_failed(struct bt_conn *c,enum bt_security_err reason)
 {
-    nrf54lm20a_usb_debug_printf("[BT] PAIR_FAIL rc=%d",(int)reason);
+    printk("[BT] PAIR_FAIL rc=%d\n",(int)reason);
     (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 }
 static struct bt_conn_auth_info_cb pairing_cb={
@@ -172,8 +174,13 @@ int wireless_ble_init(void)
     if(!rc)rc=bt_enable(NULL);
     if(!rc)rc=settings_load();
     if(!rc)rc=identities();
+    if(!rc){
+        int saved=bt_settings_shared_count_bonds();
+        printk("[BT] STORED_BONDS=%d\n",saved);
+        if(saved<0||saved>(int)BT_CHANNELS)rc=saved<0?saved:-EIO;
+    }
     initialized=!rc;
-    nrf54lm20a_usb_debug_printf("[BT] INIT rc=%d channels=%u",rc,initialized?BT_CHANNELS:0u);
+    printk("[BT] INIT rc=%d channels=%u\n",rc,initialized?BT_CHANNELS:0u);
     return rc;
 }
 struct bond_list { unsigned int count; int error; };
@@ -218,6 +225,7 @@ void wireless_ble_enable(bool on)
     if(!initialized||!bt_settings_shared_healthy())on=false;
     if(on==!!atomic_get(&enabled))return;
     atomic_set(&enabled,on);atomic_clear(&secured);atomic_inc(&link_epoch);
+    printk("[BT] MODE=%s\n",on?"WIRELESS":"USB_OR_DISABLED");
     pending=true;disconnect_requested=false;
     identity_wait=false;
     awaiting_pair=false;
@@ -230,6 +238,7 @@ void wireless_ble_request(enum wl_ch_event e,uint8_t channel)
     if(!atomic_get(&enabled)||channel>WL_CH_RF)return;
     if(e!=WL_CH_SELECT&&e!=WL_CH_PAIR&&e!=WL_CH_RF_RESERVED&&e!=WL_CH_PAIR_TIMEOUT)return;
     requested_channel=channel;requested_event=e;pending=true;
+    printk("[BT] REQUEST channel=%u action=%d\n",(unsigned)channel+1u,(int)e);
     identity_wait=false;
     awaiting_pair=false;
     pair_candidate=-1;
@@ -241,7 +250,7 @@ void wireless_ble_service(void)
 {
     if(!initialized&&!pending)return;
     if(!bt_settings_shared_healthy()&&atomic_get(&enabled)){
-        nrf54lm20a_usb_debug_printf("[BT] STORAGE_FAULT; disable radio");
+        printk("[BT] STORAGE_FAULT; disable radio\n");
         wireless_ble_enable(false);
         initialized=false;
         /* Still finish the pending disconnect below. */
@@ -274,6 +283,7 @@ void wireless_ble_service(void)
             if(saved<0||old.count>(unsigned int)saved)rc=-EIO;
             else{
                 expected_bonds=saved-(int)old.count;
+                printk("[BT] RESET BT%u saved=%d selected=%u expect=%d\n",(unsigned)id,saved,old.count,expected_bonds);
                 int next=bt_id_reset(id,NULL,NULL);
                 rc=next==id?0:next<0?next:-EIO;
             }
@@ -287,7 +297,7 @@ void wireless_ble_service(void)
         if(!rc)rc=start_adv(id,pair);
         if(rc)atomic_clear(&pairing);
         retry_at=k_uptime_get()+1000;
-        nrf54lm20a_usb_debug_printf("[BT] %s BT%u rc=%d",pair?"PAIR":"SELECT",id,rc);
+        printk("[BT] %s BT%u rc=%d\n",pair?"PAIR":"SELECT",id,rc);
         if(rc&&pair)atomic_set(&selected_id,0);
         return;
     }
@@ -303,10 +313,10 @@ void wireless_ble_service(void)
             awaiting_pair=true;
             int rc=start_adv(requested_channel+1u,true);
             if(rc){atomic_clear(&pairing);atomic_set(&selected_id,0);awaiting_pair=false;}
-            nrf54lm20a_usb_debug_printf("[BT] PAIR BT%u rc=%d",requested_channel+1u,rc);
+            printk("[BT] PAIR BT%u rc=%d\n",requested_channel+1u,rc);
         }else if(k_uptime_get()>=identity_deadline){
             identity_wait=false;
-            nrf54lm20a_usb_debug_printf("[BT] ID_PERSIST_TIMEOUT; no advertising");
+            printk("[BT] ID_PERSIST_TIMEOUT; no advertising\n");
         }
         return;
     }
@@ -336,10 +346,11 @@ int wireless_ble_pair_success(void)
     if(pair_candidate>=0){
         if(bt_settings_shared_healthy()&&bt_settings_shared_count_bonds()==expected_bonds+1){
             channel=pair_candidate;pair_candidate=-1;awaiting_pair=false;
+            printk("[BT] PAIR_PERSIST_OK BT%d total=%d\n",channel+1,expected_bonds+1);
             atomic_inc(&link_epoch);return channel;
         }
         if(k_uptime_get()>=pair_persist_deadline){
-            nrf54lm20a_usb_debug_printf("[BT] BOND_PERSIST_TIMEOUT; disconnect");
+            printk("[BT] BOND_PERSIST_TIMEOUT; disconnect\n");
             wireless_ble_request(WL_CH_PAIR_TIMEOUT,(uint8_t)pair_candidate);
             pair_candidate=-1;
         }
