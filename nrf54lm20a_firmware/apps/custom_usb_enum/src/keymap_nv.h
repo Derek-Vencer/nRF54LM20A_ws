@@ -40,5 +40,7 @@ int km_nv_rgb_shared_write(const uint8_t data[7]);
 bool km_nv_dfu_ready(void);
 int km_nv_dfu_read(uint8_t *data,size_t n);
 int km_nv_dfu_write(const uint8_t *data,size_t n);
+int km_nv_dfu_slot_read(const uint8_t *manifest,uint8_t *slot);
+int km_nv_dfu_slot_write(const uint8_t *manifest,uint8_t slot);
 #endif
 #endif
