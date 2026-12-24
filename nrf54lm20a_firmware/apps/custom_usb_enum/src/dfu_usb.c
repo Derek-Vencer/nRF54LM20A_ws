@@ -9,6 +9,13 @@
 #define dfu_nv_write km_nv_dfu_write
 #endif
 #include "debug_hid.h"
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+#define BLE_DFU 1
+#include "wireless_ble.h"
+#include "wireless_power.h"
+#else
+#define BLE_DFU 0
+#endif
 #include <errno.h>
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -43,7 +50,18 @@ static int64_t deadline,reboot_at;
 static int init_error;
 static psa_key_id_t verify_key;
 static uint8_t hash_buf[512];
-static bool live(void){return session_link&&dfu_lab_link_ok(session_epoch);}
+static uint8_t ble_owner,ble_trial,ble_marked;
+static uint32_t ble_owner_epoch;
+static bool ble_dispatch;
+bool dfu_ble_keep_radio(void){return ble_owner||ble_trial||ble_marked;}
+uint8_t dfu_ble_trial_slot(void){return ble_trial;}
+static bool live(void)
+{
+#if BLE_DFU
+    if(ble_owner||ble_dispatch)return ble_owner&&wireless_ble_dfu_link(ble_owner_epoch,ble_owner)&&wireless_power_dfu_allowed();
+#endif
+    return session_link&&dfu_lab_link_ok(session_epoch);
+}
 static bool dfu_io_idle(void)
 {
 #ifdef NRF54LM20A_WIRELESS_DFU
@@ -66,7 +84,7 @@ bool dfu_usb_input_owned(void)
 }
 bool dfu_usb_locked(void)
 {
-    return !confirmed||reboot_pending||(policy.initialized&&nrf54lm20a_dfu_busy(&policy));
+    return !confirmed||reboot_pending||manifest_used||(policy.initialized&&nrf54lm20a_dfu_busy(&policy));
 }
 static int crypto_start(void)
 {
@@ -149,6 +167,9 @@ void dfu_usb_init(void)
         if(!rc&&(expected.release!=release||expected.size>capacity||mcuboot_swap_type()!=BOOT_SWAP_TYPE_REVERT))rc=-EINVAL;
         if(!rc)rc=hash_area(primary,0,&expected,false);
         trial_verified=!rc;
+#if BLE_DFU
+        if(trial_verified)(void)km_nv_dfu_slot_read(manifest,&ble_trial);
+#endif
     }
     init_error=rc;ready=!rc;
     nrf54lm20a_usb_debug_printf("[DFU] INIT rc=%d confirmed=%d trial=%d capacity=%u",rc,(int)confirmed,(int)trial_verified,(unsigned int)capacity);
@@ -160,16 +181,20 @@ static void abort_before_mark(void)
         if(policy.state==NRF54LM20A_DFU_ABORT_REQUIRED)
             (void)nrf54lm20a_dfu_cleanup(&policy,true,mcuboot_swap_type()==BOOT_SWAP_TYPE_NONE,true);
     }
-    manifest_used=0;
+    manifest_used=0;ble_owner=0;
 }
 void dfu_usb_service(bool link,bool tx_idle,uint32_t epoch)
 {
     bool changed=session_epoch!=epoch;
     session_epoch=epoch;session_link=link;
-    if((changed||!link||k_uptime_get()>=deadline)&&
+    if(((ble_owner?!live():(changed||!link))||k_uptime_get()>=deadline)&&
        (manifest_used||(policy.initialized&&policy.state>=NRF54LM20A_DFU_RECEIVING&&policy.state<=NRF54LM20A_DFU_VERIFIED)))
         abort_before_mark();
-    if(reboot_pending&&link&&tx_idle&&dfu_io_idle()&&k_uptime_get()>=reboot_at){
+    if(ble_owner&&!live()&&(reboot_pending||policy.state>=NRF54LM20A_DFU_MARKING)){
+        /* Leave MCUboot metadata untouched; recover through USB or the same BT slot. */
+        ble_owner=0;reboot_pending=false;
+    }
+    if(reboot_pending&&(ble_owner?live():(link&&tx_idle))&&dfu_io_idle()&&k_uptime_get()>=reboot_at){
         int swap=mcuboot_swap_type();
         reboot_pending=false;
         if((!confirmed&&swap==BOOT_SWAP_TYPE_REVERT)||
@@ -198,6 +223,7 @@ static int begin(void)
     if(boot_get_image_start_offset(PARTITION_ID(slot1_partition))!=start_offset)return -EINVAL;
     struct nrf54lm20a_dfu_image i;
     int rc=authenticate(&i);if(rc)return rc;
+    if(ble_dispatch&&i.release<0x00030027u)return -EPERM; /* older firmware cannot confirm over BLE */
     /* KDF1 authenticates release and counter=release. The fixed compatibility
      * floor allows intentional signed downgrade, never below the DFU baseline. */
     rc=nrf54lm20a_dfu_begin_version_change(&policy,&i,gate(),true);if(rc)return rc;
@@ -215,14 +241,22 @@ static int data(const uint8_t *q,size_t len)
     if(len<7)return -EINVAL;
     uint32_t off=kdf_le32(q+2);unsigned int n=q[6];
     if(len<7u+n)return -EINVAL;
-    int rc=kdf_chunk_check(policy.image.size,policy.written,off,n);if(rc)return rc;
+    int rc;
+    if(ble_dispatch){
+        if(!n||n>DFU_BLE_MAX_DATA||off!=policy.written||off%KDF_CHUNK||
+           off>policy.image.size||n>policy.image.size-off||
+           (n%KDF_CHUNK&&n!=policy.image.size-off))return -ERANGE;
+        rc=0;
+    }else rc=kdf_chunk_check(policy.image.size,policy.written,off,n);
+    if(rc)return rc;
     uint32_t token;
     rc=nrf54lm20a_dfu_prepare(&policy,gate(),off,n,&token);if(rc)return rc;
-    uint8_t b[KDF_CHUNK],v[KDF_CHUNK];
-    memset(b,flash_area_erased_val(secondary),sizeof(b));memcpy(b,q+7,n);
-    rc=flash_area_write(secondary,start_offset+off,b,sizeof(b));
-    if(!rc)rc=flash_area_read(secondary,start_offset+off,v,sizeof(v));
-    if(!rc&&memcmp(b,v,sizeof(b)))rc=-EIO;
+    uint8_t b[DFU_BLE_MAX_DATA],v[DFU_BLE_MAX_DATA];
+    size_t padded=ROUND_UP(n,KDF_CHUNK);
+    memset(b,flash_area_erased_val(secondary),padded);memcpy(b,q+7,n);
+    rc=flash_area_write(secondary,start_offset+off,b,padded);
+    if(!rc)rc=flash_area_read(secondary,start_offset+off,v,padded);
+    if(!rc&&memcmp(b,v,padded))rc=-EIO;
     return nrf54lm20a_dfu_written(&policy,gate(),token,rc);
 }
 static int finish(void)
@@ -243,14 +277,18 @@ static int test(void)
     struct nrf54lm20a_dfu_gate g=gate();
     if(!g.power_ok||!g.io_quiet||!g.storage_ok||!g.current_confirmed)return -EBUSY;
     int rc=dfu_nv_write(manifest,sizeof(manifest));if(rc)return rc;
+#if BLE_DFU
+    rc=km_nv_dfu_slot_write(manifest,ble_owner);if(rc)return rc;
+#endif
     rc=nrf54lm20a_dfu_request_test(&policy,gate());if(rc)return rc;
     rc=boot_request_upgrade(BOOT_UPGRADE_TEST);
     if(!rc&&mcuboot_swap_type()!=BOOT_SWAP_TYPE_TEST)rc=-EIO;
+    if(!rc&&ble_owner)ble_marked=ble_owner;
     return nrf54lm20a_dfu_test_marked(&policy,gate(),rc);
 }
-int dfu_usb_api(const uint8_t *q,size_t len,uint8_t out[32])
+static int dfu_api(const uint8_t *q,size_t len,uint8_t out[32])
 {
-    if(!q||!out||len<2||len>32||q[0]!=0xfa||q[1]<KDF_INFO||q[1]>KDF_REBOOT)return -EINVAL;
+    if(!q||!out||len<2||len>(ble_dispatch?DFU_BLE_MAX_DATA+7u:32u)||q[0]!=0xfa||q[1]<KDF_INFO||q[1]>KDF_REBOOT)return -EINVAL;
     uint8_t cmd=q[1];int rc=-EPERM;
     if(cmd==KDF_INFO){reply(cmd,init_error,out);return 1;}
     if(!live()||reboot_pending){reply(cmd,-EBUSY,out);return 1;}
@@ -264,7 +302,7 @@ int dfu_usb_api(const uint8_t *q,size_t len,uint8_t out[32])
                 if(policy.state==NRF54LM20A_DFU_REBOOT_READY)rc=nrf54lm20a_dfu_reboot_check(&policy,gate());
                 else if(policy.state==NRF54LM20A_DFU_RECOVERY_REQUIRED)rc=0;
             }
-            if(!rc){reboot_pending=true;reboot_at=k_uptime_get()+500;}
+            if(!rc){reboot_pending=true;reboot_at=k_uptime_get()+(ble_dispatch?2500:500);}
         }
     }else if(!ready)rc=init_error?init_error:-ENODEV;
     else if(cmd==KDF_CONFIRM){
@@ -272,7 +310,7 @@ int dfu_usb_api(const uint8_t *q,size_t len,uint8_t out[32])
            dfu_nv_ready()&&dfu_io_idle()&&dfu_lab_keyboard_idle()){
             rc=boot_write_img_confirmed();
             if(!rc&&!boot_is_img_confirmed())rc=-EIO;
-            if(!rc){confirmed=true;trial_verified=false;}
+            if(!rc){confirmed=true;trial_verified=false;ble_trial=ble_owner=0;}
         }
     }else if(!confirmed)rc=-EPERM;
     else if(cmd==KDF_ABORT){
@@ -292,4 +330,39 @@ int dfu_usb_api(const uint8_t *q,size_t len,uint8_t out[32])
     if(rc||(cmd!=KDF_DATA&&cmd!=KDF_MANIFEST_PART))
         nrf54lm20a_usb_debug_printf("[DFU] cmd=%02x rc=%d state=%u written=%u",cmd,rc,(unsigned int)policy.state,(unsigned int)policy.written);
     reply(cmd,rc,out);return 1;
+}
+
+int dfu_usb_api(const uint8_t *q,size_t len,uint8_t out[32])
+{
+    if(q&&out&&len>=2u&&q[0]==0xfa&&ble_owner&&q[1]!=KDF_INFO){
+        reply(q[1],-EBUSY,out);return 1;
+    }
+    return dfu_api(q,len,out);
+}
+int dfu_ble_api(const uint8_t *q,size_t len,uint8_t out[32],uint32_t epoch,uint8_t slot)
+{
+#if BLE_DFU
+    if(!q||!out||len<2||q[0]!=0xfa||q[1]<KDF_INFO||q[1]>KDF_REBOOT)return -EINVAL;
+    if(!wireless_ble_dfu_link(epoch,slot)){reply(q[1],-EACCES,out);return 1;}
+    if(q[1]==KDF_INFO){reply(q[1],wireless_power_dfu_allowed()?init_error:-EAGAIN,out);return 1;}
+    if(!wireless_power_dfu_allowed()||(ble_owner&&(slot!=ble_owner||epoch!=ble_owner_epoch))||
+       (!confirmed&&slot!=ble_trial)||(!ble_owner&&confirmed&&(manifest_used||nrf54lm20a_dfu_busy(&policy))&&!(ble_marked==slot&&q[1]==KDF_REBOOT))){
+        reply(q[1],-EBUSY,out);return 1;
+    }
+    if(!ble_owner){
+        if((confirmed&&q[1]!=KDF_MANIFEST_PART&&q[1]!=KDF_ABORT&&!(ble_marked==slot&&q[1]==KDF_REBOOT))||
+           (!confirmed&&q[1]!=KDF_CONFIRM&&q[1]!=KDF_REBOOT)){
+            reply(q[1],-EPERM,out);return 1;
+        }
+        ble_owner=slot;ble_owner_epoch=epoch;
+    }
+    ble_dispatch=true;
+    int rc=dfu_api(q,len,out);
+    ble_dispatch=false;
+    if(!manifest_used&&policy.state==NRF54LM20A_DFU_IDLE&&!reboot_pending)ble_owner=0;
+    return rc;
+#else
+    ARG_UNUSED(q);ARG_UNUSED(len);ARG_UNUSED(out);ARG_UNUSED(epoch);ARG_UNUSED(slot);
+    return -ENOTSUP;
+#endif
 }
