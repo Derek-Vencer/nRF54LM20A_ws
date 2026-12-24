@@ -597,8 +597,14 @@ int main(void)
 #endif
 #endif
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
-    /* Failure must not disable the existing USB recovery/DFU path. */
-    (void)wireless_ble_init();
+    /* Wireless input is already gated during a trial. Avoid settings writes
+     * during the DFU lock; initialize once after confirmation. */
+    bool ble_init_pending=true;
+#if NRF54LM20A_USB_DFU
+    if(dfu_usb_locked())printk("[BT] INIT_DEFERRED DFU_LOCK\n");
+    else
+#endif
+    {ble_init_pending=false;(void)wireless_ble_init();}
 #endif
     memset(release_report, 0, LAB_REPORT_SIZE);
     if (!lab_enable || !NRF54LM20A_USB_VID || !NRF54LM20A_USB_PID || !NRF54LM20A_USB_POWER_MA) {
@@ -662,6 +668,10 @@ int main(void)
         (void)wireless_ready;
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
         bool power_ok=wireless_power_transport_allowed(now);
+        if(ble_init_pending&&!dfu_locked){
+            ble_init_pending=false;
+            (void)wireless_ble_init();
+        }
         bool ble_ok=wireless_ble_available();
         bool dfu_locked=dfu_usb_locked(),dfu_owned=dfu_usb_input_owned();
         bool vbus=wireless_input_vbus_present(),sw=wireless_input_wireless_switch();

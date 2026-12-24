@@ -7,6 +7,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/settings/settings.h>
+#include <zephyr/sys/printk.h>
 
 K_MUTEX_DEFINE(bt_settings_lock);
 K_MUTEX_DEFINE(bt_settings_load_lock);
@@ -14,7 +15,12 @@ static _Alignas(16) uint8_t current[BT_SETTINGS_MAX_BYTES];
 static _Alignas(16) uint8_t staged[BT_SETTINGS_MAX_BYTES];
 static _Alignas(16) uint8_t loading[BT_SETTINGS_MAX_BYTES];
 static bool registered;
-static atomic_t storage_fault;
+static atomic_t storage_fault,hard_fault,retry_pending;
+static _Alignas(16) uint8_t retry_record[BT_SETTINGS_MAX_BYTES];
+static size_t retry_len;
+static int64_t retry_at;
+static bool retryable(int rc){return rc==-EBUSY||rc==-EAGAIN;}
+int bt_settings_shared_error(void){return (int)atomic_get(&storage_fault);}
 bool bt_settings_shared_healthy(void){return !atomic_get(&storage_fault);}
 /* Custom backend hook: registration waits for the application ZMS owner. */
 int settings_backend_init(void){return 0;}
@@ -88,30 +94,78 @@ int bt_settings_shared_count_bonds(void)
     k_mutex_unlock(&bt_settings_lock);
     return rc<0?rc:count;
 }
+// Only exact, verified durable replay can clear a transient write fault.
+// Permanent errors stay latched; never log keys or values.
+static int commit_record(const uint8_t *record,size_t len)
+{
+    int rc=km_nv_bt_blob_write(record,len);
+    if(!rc){
+        int n=refresh();
+        if(n!=(int)len||memcmp(current,record,len))rc=n<0?n:-EIO;
+    }
+    return rc;
+}
+static void record_failure(int rc,const char *stage,bool replayable)
+{
+    atomic_set(&storage_fault,rc);
+    if(!replayable)atomic_set(&hard_fault,rc);
+    printk("[BT_STORAGE] stage=%s rc=%d pending=%u hard=%d\n",stage,rc,
+           (unsigned)atomic_get(&retry_pending),(int)atomic_get(&hard_fault));
+}
+static void commit_success(void)
+{
+    retry_len=0;atomic_clear(&retry_pending);
+    atomic_set(&storage_fault,atomic_get(&hard_fault));
+}
 static int save(struct settings_store *cs,const char *name,const char *val,size_t len)
 {
     ARG_UNUSED(cs);
     k_mutex_lock(&bt_settings_lock,K_FOREVER);
+    bool pending=atomic_get(&retry_pending)!=0;
     int n=refresh(),rc=n;
+    const char *stage="read";
+    bool replayable=false;
     if(n>=0){
+        if(pending){n=(int)retry_len;memcpy(current,retry_record,retry_len);}
+        stage="update";
         rc=bt_settings_record_update(current,(size_t)n,name,(const uint8_t *)val,
                                      len,staged,sizeof(staged));
         if(rc>=0){
-            if(rc==n&&!memcmp(current,staged,(size_t)n))rc=0;
+            if(!pending&&rc==n&&!memcmp(current,staged,(size_t)n))rc=0;
             else {
                 int expected=rc;
-                rc=km_nv_bt_blob_write(staged,(size_t)expected);
-                if(!rc){
-                    n=refresh();
-                    if(n!=expected||memcmp(current,staged,(size_t)expected))
-                        rc=n<0?n:-EIO;
-                }
+                stage="commit";
+                rc=commit_record(staged,(size_t)expected);
+                if(retryable(rc)){
+                    memcpy(retry_record,staged,(size_t)expected);
+                    retry_len=(size_t)expected;retry_at=k_uptime_get()+250;
+                    atomic_set(&retry_pending,1);replayable=true;
+                }else if(!rc)commit_success();
+                else {retry_len=0;atomic_clear(&retry_pending);}
             }
         }
     }
-    if(rc<0)atomic_set(&storage_fault,1);
+    if(rc<0)record_failure(rc,stage,replayable);
     k_mutex_unlock(&bt_settings_lock);
     return rc;
+}
+void bt_settings_shared_service(void)
+{
+    if(!atomic_get(&retry_pending))return;
+    k_mutex_lock(&bt_settings_lock,K_FOREVER);
+    if(atomic_get(&retry_pending)&&k_uptime_get()>=retry_at){
+        int rc=commit_record(retry_record,retry_len);
+        if(!rc){
+            commit_success();
+            printk("[BT_STORAGE] RETRY_VERIFIED healthy=%u\n",
+                   (unsigned)bt_settings_shared_healthy());
+        }else if(retryable(rc))retry_at=k_uptime_get()+1000;
+        else{
+            retry_len=0;atomic_clear(&retry_pending);
+            record_failure(rc,"retry",false);
+        }
+    }
+    k_mutex_unlock(&bt_settings_lock);
 }
 static const struct settings_store_itf itf={
     .csi_load=load,.csi_load_one=get,.csi_get_val_len=get_len,.csi_save=save

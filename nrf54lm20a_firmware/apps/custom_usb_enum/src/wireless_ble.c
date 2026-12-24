@@ -34,6 +34,7 @@ static struct bt_conn *peer;
 static atomic_t link_epoch,secured,suspended,boot,leds,advertising,enabled;
 static atomic_t selected_id,pairing,paired_channel=ATOMIC_INIT(-1);
 static bool initialized,pending,disconnect_requested;
+static int init_error=-EAGAIN;
 static bool identity_wait,awaiting_pair;
 static int64_t identity_deadline;
 static int expected_bonds;
@@ -441,7 +442,7 @@ int wireless_ble_init(void)
         int live=channel_bond_snapshot(counts);
         if(saved<0||live!=saved)rc=saved<0?saved:-EIO;
     }
-    initialized=!rc;
+    initialized=!rc;init_error=rc;
     printk("[BT] INIT rc=%d channels=%u stage=%s\n",rc,initialized?BT_CHANNELS:0u,rc?stage:"ready");
     return rc;
 }
@@ -584,12 +585,13 @@ void wireless_ble_request(enum wl_ch_event e,uint8_t channel)
 }
 void wireless_ble_service(void)
 {
+    bt_settings_shared_service();
     if(!initialized&&!pending)return;
     if(!bt_settings_shared_healthy()&&atomic_get(&enabled)){
         printk("[BT] STORAGE_FAULT; disable radio\n");
         wireless_ble_enable(false);
-        initialized=false;
-        /* Still finish the pending disconnect below. */
+        /* Initialization and storage health are separate. Keep radio disabled
+         * while unhealthy; a verified transient replay can restore health. */
     }
     if(pending){
         stop_adv();
@@ -675,6 +677,11 @@ void wireless_ble_service(void)
     if(pair)printk("[BT] PAIR_RETRY BT%d rc=%d\n",(int)atomic_get(&selected_id),rc);
 }
 bool wireless_ble_available(void){return initialized&&bt_settings_shared_healthy();}
+int wireless_ble_factory_error(void)
+{
+    if(!initialized)return init_error?init_error:-EIO;
+    return bt_settings_shared_error();
+}
 bool wireless_ble_ready(void)
 {
     return initialized&&atomic_get(&enabled)&&atomic_get(&secured)&&

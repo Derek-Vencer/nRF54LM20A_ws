@@ -98,7 +98,14 @@ int bt_settings_record_update(const uint8_t *src,size_t len,const char *name,
     for (size_t off=sizeof(magic);off<len;) {
         struct entry e;
         if (parse(src,len,off,&e)) return -EINVAL;
-        if (same(&e,(const uint8_t *)name,n)) result-=e.next-off;
+        if (same(&e,(const uint8_t *)name,n)) {
+            // Preserve record order on identical save, avoiding needless writes.
+            if (value_len==e.valuesz && !memcmp(e.value,value,value_len)) {
+                if(len>cap)return -ENOSPC;
+                memcpy(dst,src,len);return (int)len;
+            }
+            result-=e.next-off;
+        }
         off=e.next;
     }
     if (value_len) result+=4+n+value_len;

@@ -7,6 +7,8 @@
  * The gateway is private to this backend. No other writer uses the BT ID. */
 int bt_settings_shared_register(void);
 bool bt_settings_shared_healthy(void);
+int bt_settings_shared_error(void);
+void bt_settings_shared_service(void);
 int bt_settings_shared_read(const char *name,uint8_t *data,size_t cap);
 int bt_settings_shared_count_bonds(void);
 int km_nv_bt_blob_read(uint8_t *data,size_t cap);

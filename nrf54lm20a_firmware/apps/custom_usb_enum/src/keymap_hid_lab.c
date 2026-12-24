@@ -597,16 +597,35 @@ int km_lab_api(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE])
         /* Always return NV status, including DFU/pause rejection. Never
          * fall through to the generic negative-return/drop path. */
         bool allowed=factory_allowed(),idle=storage_idle();
-#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
-        allowed=allowed&&wireless_ble_available();
+        uint8_t gates=idle?0u:8u;
+        int ble_error=0;
+#if NRF54LM20A_USB_DFU
+        if(dfu_usb_locked())gates|=1u;
 #endif
+#if NRF54LM20A_RGB_LAB
+        if(rgb_lab_dfu_paused())gates|=2u;
+#endif
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+        bool ble_ok=wireless_ble_available();
+        allowed=allowed&&ble_ok;
+        if(!ble_ok){gates|=4u;ble_error=wireless_ble_factory_error();}
+#endif
+        printk("[FACTORY_GATE] mask=%u dfu=%u rgb=%u ble=%u idle=%u ble_rc=%d\n",
+               (unsigned)gates,(unsigned)!!(gates&1u),(unsigned)!!(gates&2u),
+               (unsigned)!(gates&4u),(unsigned)idle,ble_error);
         bool probe=factory_probe_request(q,len);
         int result=probe?(allowed&&idle?0:-EBUSY):factory_request_status(q,len,allowed,idle);
         printk("[FACTORY] %s allowed=%u idle=%u rc=%d\n",
             probe?"PROBE":"REQUEST",(unsigned)allowed,(unsigned)idle,result);
         if(!result&&!probe)result=perform_factory_reset();
         km_nv_reply(&keymap,result,out);
-        if(probe){out[0]='F';out[1]='P';} /* distinct read-only preflight reply */
+        if(probe){
+            out[0]='F';out[1]='P';
+            // Probe-only extension; ordinary NV capability bytes unchanged.
+            memset(out+20,0,12);out[20]='F';out[21]='G';out[22]=1;out[23]=gates;
+            uint32_t err=(uint32_t)ble_error;
+            for(unsigned i=0;i<4u;++i)out[24u+i]=(uint8_t)(err>>(8u*i));
+        }
         printk("[FACTORY] REPLY rc=%d\n",result);
         return 1;
     }

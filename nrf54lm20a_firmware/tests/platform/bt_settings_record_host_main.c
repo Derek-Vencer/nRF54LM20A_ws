@@ -36,6 +36,8 @@ int main(void)
     assert(bt_settings_record_get(a,n,"bt/id",out,sizeof(out))==(int)sizeof(ids));
     assert(!memcmp(out,ids,sizeof(ids)));
     unsigned c=0; assert(!bt_settings_record_visit(a,n,count,&c)&&c==5);
+    assert(bt_settings_record_update(a,n,"bt/id",ids,sizeof(ids),b,sizeof(b))==(int)n);
+    assert(!memcmp(a,b,n));
     memset(b,0xcc,sizeof(b));
     assert(bt_settings_record_update(a,n,"bt/overflow",large,sizeof(large),b,sizeof(b))==-ENOSPC);
     for(size_t i=0;i<sizeof(b);i++)assert(b[i]==0xcc);
