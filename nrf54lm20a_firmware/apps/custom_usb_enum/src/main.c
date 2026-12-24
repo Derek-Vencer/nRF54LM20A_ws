@@ -672,6 +672,7 @@ int main(void)
             rgb_lab_request_saved_restore();
         km_lab_wireless_enable(ble_mode);
         wireless_ble_service();
+        wireless_ble_config_service();
         wireless_ready=ble_mode&&wireless_ble_ready();
         uint32_t gates=(uint32_t)sw|((uint32_t)vbus<<1)|((uint32_t)power_ok<<2)|
             ((uint32_t)ble_ok<<3)|((uint32_t)dfu_locked<<4)|((uint32_t)dfu_owned<<5)|

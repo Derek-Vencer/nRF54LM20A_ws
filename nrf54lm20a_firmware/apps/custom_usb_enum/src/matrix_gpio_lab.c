@@ -9,6 +9,9 @@
 #include "matrix_probe.h"
 #include "matrix_gpio_lab.h"
 #include "debug_hid.h"
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+#include "wireless_ble.h"
+#endif
 #if NRF54LM20A_KEYMAP_HID
 #include "keymap_hid_lab.h"
 #endif
@@ -159,6 +162,9 @@ static void edge(void *ctx, unsigned int r, unsigned int s, bool down)
 {
     ARG_UNUSED(ctx);
     ++edges;
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    wireless_ble_test_event(1,(uint8_t)r,(uint8_t)s,down);
+#endif
     /* Count real observed raw transitions before any edge-log suppression. */
     if (down) seen_press.s[s] |= UINT32_C(1) << r;
     else seen_release.s[s] |= UINT32_C(1) << r;

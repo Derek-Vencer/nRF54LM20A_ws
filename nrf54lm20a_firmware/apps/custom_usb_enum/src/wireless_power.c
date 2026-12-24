@@ -31,6 +31,7 @@ static int64_t next_alive,next_recorder;
 static bool recorder_gauge_verified;
 static struct power_telemetry_sample recorder_sample;
 static int64_t recorder_stamp = -1;
+static int battery_soc=-1;
 static struct wl_hold_policy hold_policy;
 static bool hold_safety_latched, u6_comm_ready, u6_path_ready;
 static bool usb_path_prepared, gauge_prepared;
@@ -884,6 +885,7 @@ static void recorder_service(int64_t now,enum wl_supply_mode mode)
     if(now<next_recorder)return;
     next_recorder=now+1000;
     recorder_stamp=-1;
+    battery_soc=-1;
     if(mode!=WL_USB&&mode!=WL_WIRELESS_USB&&mode!=WL_BATTERY_REQUEST)return;
     bool external=wireless_input_vbus_present();
     if((mode==WL_BATTERY_REQUEST&&external)||(mode!=WL_BATTERY_REQUEST&&!external))return;
@@ -895,6 +897,9 @@ static void recorder_service(int64_t now,enum wl_supply_mode mode)
         if(!grc){
             if(bv!=0)valid|=1u;
             if(!gauge16(0x10,&bi))valid|=2u;
+            uint16_t soc;
+            /* BQ27427 standard read-only StateOfCharge, percent. */
+            if(bv!=0&&!gauge16(0x1c,&soc)&&soc<=100u)battery_soc=(int)soc;
         }
     }
     bool fresh=adc_ready&&now>=adc_latest.t&&now-adc_latest.t<=1500;
@@ -927,6 +932,13 @@ static void recorder_service(int64_t now,enum wl_supply_mode mode)
 #endif
 }
 /* Called by Raw HID service in the same main-loop context as recorder_service. */
+int wireless_power_soc(void)
+{
+    int64_t now=k_uptime_get();
+    if(recorder_stamp<0||now-recorder_stamp>1500||service_mode!=recorder_sample.mode||
+       wireless_input_vbus_present()!=(bool)recorder_sample.external)return -ENODATA;
+    return battery_soc<0?-ENODATA:battery_soc;
+}
 void wireless_power_telemetry_read(uint8_t out[POWER_TELEMETRY_SIZE])
 {
     int64_t now=k_uptime_get();

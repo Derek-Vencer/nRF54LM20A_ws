@@ -7,6 +7,9 @@
 #include "keymap_hid_lab.h"
 #endif
 #include "debug_hid.h"
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+#include "wireless_ble.h"
+#endif
 #ifdef NRF54LM20A_WIRELESS_POWER_LAB
 #include "wireless_power.h"
 #endif
@@ -132,6 +135,54 @@ int raw_api_hid_register(void)
     if(!device_is_ready(dev_api))return -ENODEV;
     return hid_device_register(dev_api,descriptor,sizeof(descriptor),&ops);
 }
+int raw_api_transport_dispatch(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE],bool ble)
+{
+    if(!q||!out||len<2||len>RAW_API_SIZE||q[0]!=0xfau)return -EINVAL;
+    if(ble&&q[1]>=0xd1u&&q[1]<=0xd8u)return -ENOTSUP;
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    if(q[1]==4u)return wireless_ble_bond_status(out);
+#endif
+    int rc;
+        /* Read-only explicit SKU/capability marker. Independent of cached USB strings. */
+        if(q[0]==0xfa && q[1]==0x02){
+            memset(out,0,RAW_API_SIZE);
+            memcpy(out,"CAP\x01",4);
+#ifdef NRF54LM20A_WIRELESS_INPUT_LAB
+            out[4]=1;
+#endif
+            out[5]=NRF54LM20A_KEYMAP_HID;
+            out[6]=NRF54LM20A_RGB_LAB;
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+            out[7]=1; /* independent power telemetry, PWR01 */
+#endif
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+            out[8]=1; /* BT1..BT4/RF remap support */
+            out[10]=1; /* BLE configuration transport and bond status */
+#endif
+#if NRF54LM20A_KEYMAP_STORAGE && !defined(NRF54LM20A_WIRELESS_DFU)
+            out[9]=1; /* read-only FA 03 NV 00 preflight */
+#endif
+            rc=1;
+#ifdef NRF54LM20A_WIRELESS_POWER_LAB
+        }else if(power_telemetry_request(q,len)){
+            wireless_power_telemetry_read(out);
+            rc=1;
+#endif
+        }else {
+#ifdef NRF54LM20A_WIRELESS_DFU
+        if(q[0]==0xfa && q[1]==0x01){
+            memset(out,0,RAW_API_SIZE);
+            static const char fw[]="FW " NRF54LM20A_FW_VERSION;
+            BUILD_ASSERT(sizeof(fw)<=RAW_API_SIZE);
+            memcpy(out,fw,sizeof(fw)-1u);
+            rc=1;
+        }else rc=dfu_usb_api(q,len,out);
+#else
+        rc=km_lab_api(q,len,out);
+#endif
+        }
+    return rc;
+}
 void raw_api_hid_service(bool active)
 {
     bool rdy;
@@ -150,43 +201,7 @@ void raw_api_hid_service(bool active)
         bool factory=is_factory_request(r.bytes,r.len);
         if(factory){atomic_inc(&fr_run);atomic_set(&fr_op,r.bytes[4]);}
         int rc;
-        /* Read-only explicit SKU/capability marker. Independent of cached USB strings. */
-        if(r.bytes[0]==0xfa && r.bytes[1]==0x02){
-            memset(pending,0,sizeof(pending));
-            memcpy(pending,"CAP\x01",4);
-#ifdef NRF54LM20A_WIRELESS_INPUT_LAB
-            pending[4]=1;
-#endif
-            pending[5]=NRF54LM20A_KEYMAP_HID;
-            pending[6]=NRF54LM20A_RGB_LAB;
-#ifdef NRF54LM20A_WIRELESS_POWER_LAB
-            pending[7]=1; /* independent power telemetry, PWR01 */
-#endif
-#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
-            pending[8]=1; /* BT1..BT4/RF remap support */
-#endif
-#if NRF54LM20A_KEYMAP_STORAGE && !defined(NRF54LM20A_WIRELESS_DFU)
-            pending[9]=1; /* read-only FA 03 NV 00 preflight */
-#endif
-            rc=1;
-#ifdef NRF54LM20A_WIRELESS_POWER_LAB
-        }else if(power_telemetry_request(r.bytes,r.len)){
-            wireless_power_telemetry_read(pending);
-            rc=1;
-#endif
-        }else {
-#ifdef NRF54LM20A_WIRELESS_DFU
-        if(r.bytes[0]==0xfa && r.bytes[1]==0x01){
-            memset(pending,0,sizeof(pending));
-            static const char fw[]="FW " NRF54LM20A_FW_VERSION;
-            BUILD_ASSERT(sizeof(fw)<=RAW_API_SIZE);
-            memcpy(pending,fw,sizeof(fw)-1u);
-            rc=1;
-        }else rc=dfu_usb_api(r.bytes,r.len,pending);
-#else
-        rc=km_lab_api(r.bytes,r.len,pending);
-#endif
-        }
+        rc=raw_api_transport_dispatch(r.bytes,r.len,pending,false);
         if(factory)atomic_set(&fr_rc,rc);
         if(rc<0){
             atomic_inc(&rejected);

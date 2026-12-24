@@ -12,6 +12,9 @@
 #include "controls.h"
 #include "matrix_probe.h"
 #include "debug_hid.h"
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+#include "wireless_ble.h"
+#endif
 #include "encoder_gpio_lab.h"
 #if NRF54LM20A_ENCODER_REMAP
 #include "keymap_hid_lab.h"
@@ -277,6 +280,9 @@ void nrf54lm20a_encoder_gpio_service(bool usb_active, int64_t now_ms)
 #if NRF54LM20A_ENCODER_REMAP
         /* Dispatch before diagnostic log limiting, never from ISR. */
         if(e.step)km_lab_encoder_step(e.idx,e.step);
+#endif
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+        if(e.step)wireless_ble_test_event(2,(uint8_t)e.idx,(uint8_t)(e.step>0),0);
 #endif
         if (log_step) {
             --step_budget;

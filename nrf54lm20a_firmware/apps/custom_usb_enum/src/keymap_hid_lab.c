@@ -88,6 +88,7 @@ static struct nkro_policy nkro;
 static int perform_factory_reset(void);
 static bool factory_allowed(void)
 {
+
 #if NRF54LM20A_USB_DFU
     if(dfu_usb_locked())return false;
 #endif
@@ -231,6 +232,9 @@ static int init_factory_map(struct km_state *k)
 static int perform_factory_reset(void)
 {
     if(!factory_allowed())return -EBUSY;
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    if(!wireless_ble_available())return -EIO;
+#endif
     int64_t started=k_uptime_get();
     printk("[FACTORY] BEGIN\n");
     int rc=init_factory_map(&reset_state);
@@ -244,6 +248,12 @@ static int perform_factory_reset(void)
         rgb_lab_factory_reset();
 #endif
     }
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+    if(!rc){
+        rc=wireless_ble_factory_reset();
+        memset(&channels,0,sizeof(channels));
+    }
+#endif
     printk("[FACTORY] END rc=%d elapsed_ms=%u\n",rc,(unsigned)(k_uptime_get()-started));
     return rc;
 }
@@ -587,6 +597,9 @@ int km_lab_api(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE])
         /* Always return NV status, including DFU/pause rejection. Never
          * fall through to the generic negative-return/drop path. */
         bool allowed=factory_allowed(),idle=storage_idle();
+#if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
+        allowed=allowed&&wireless_ble_available();
+#endif
         bool probe=factory_probe_request(q,len);
         int result=probe?(allowed&&idle?0:-EBUSY):factory_request_status(q,len,allowed,idle);
         printk("[FACTORY] %s allowed=%u idle=%u rc=%d\n",

@@ -6,6 +6,10 @@
 
 /* Main-loop API. BLE callbacks only update connection/notification state. */
 int wireless_ble_init(void);
+int wireless_ble_factory_reset(void);
+int wireless_ble_bond_status(uint8_t out[32]);
+void wireless_ble_config_service(void);
+void wireless_ble_test_event(uint8_t type,uint8_t a,uint8_t b,uint8_t d);
 bool wireless_ble_available(void);
 void wireless_ble_enable(bool enabled);
 void wireless_ble_request(enum wl_ch_event event,uint8_t channel);
