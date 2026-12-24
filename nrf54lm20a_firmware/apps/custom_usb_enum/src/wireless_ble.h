@@ -16,6 +16,7 @@ void wireless_ble_enable(bool enabled);
 void wireless_ble_request(enum wl_ch_event event,uint8_t channel);
 void wireless_ble_service(void);
 bool wireless_ble_ready(void);
+bool wireless_ble_dfu_link(uint32_t epoch,uint8_t slot);
 uint32_t wireless_ble_epoch(void);
 uint8_t wireless_ble_leds(void);
 int wireless_ble_pair_success(void); /* -1 or zero-based channel */
