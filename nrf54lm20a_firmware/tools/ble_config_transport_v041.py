@@ -1,0 +1,177 @@
+"""Windows 11 paired BLE GATT transport for the keyboard Raw API.
+No scanning/pairing, no USB DFU over BLE; a timeout is never retried.
+"""
+import asyncio
+import time
+import uuid
+
+CFG_SERVICE = uuid.UUID("8a7d0001-54a0-4c20-9b71-4d32304b4244")
+CFG_WRITE = uuid.UUID("8a7d0002-54a0-4c20-9b71-4d32304b4244")
+CFG_READ = uuid.UUID("8a7d0003-54a0-4c20-9b71-4d32304b4244")
+CFG_EVENTS = uuid.UUID("8a7d0004-54a0-4c20-9b71-4d32304b4244")
+
+
+class BleConfigTransport:
+    bluetooth = True
+    diagnostic = False
+
+    def __init__(self, slot, error):
+        self.error = error
+        self.slot = slot
+        self.serial = None
+        self.product = f"nRF54LM20A Keyboard BT{slot}"
+        self.seq = 0
+        self.next_events = 0
+        self.device = self.service = self.write_char = self.read_char = self.event_char = self.bas_service = self.bas_char = None
+        self.loop = asyncio.new_event_loop()
+        try:
+            self.loop.run_until_complete(asyncio.wait_for(self._open(), 20))
+        except Exception as exc:
+            self.close()
+            raise error(f"Bluetooth BT{slot}: {exc}. Pair keyboard in Windows first.") from exc
+
+    async def _open(self):
+        from winrt.windows.devices.bluetooth import BluetoothLEDevice, BluetoothCacheMode
+        from winrt.windows.devices.enumeration import DeviceInformation
+        from winrt.windows.devices.bluetooth.genericattributeprofile import GattCommunicationStatus
+        self.uncached = BluetoothCacheMode.UNCACHED
+        self.success = GattCommunicationStatus.SUCCESS
+        selector = BluetoothLEDevice.get_device_selector_from_pairing_state(True)
+        devices = await DeviceInformation.find_all_async_aqs_filter(selector)
+        matches = [d for d in devices if d.name.casefold() == self.product.casefold()]
+        if len(matches) != 1:
+            raise RuntimeError(f"Expected one paired {self.product}, found {len(matches)}. Remove stale Windows pairings.")
+        self.device = await BluetoothLEDevice.from_id_async(matches[0].id)
+        if self.device is None:
+            raise RuntimeError("Windows could not open paired BLE device")
+        self.serial = str(self.device.bluetooth_address)
+        result = await self.device.get_gatt_services_for_uuid_with_cache_mode_async(CFG_SERVICE, self.uncached)
+        if result.status != self.success or len(result.services) != 1:
+            raise RuntimeError("Configuration service unavailable; switch to matching wireless channel and use FW v0.3.0.36")
+        self.service = result.services[0]
+        async def characteristic(uid):
+            result = await self.service.get_characteristics_for_uuid_with_cache_mode_async(uid, self.uncached)
+            if result.status != self.success or len(result.characteristics) != 1:
+                raise RuntimeError("Missing BLE configuration characteristic")
+            return result.characteristics[0]
+        self.write_char = await characteristic(CFG_WRITE)
+        self.read_char = await characteristic(CFG_READ)
+        self.event_char = await characteristic(CFG_EVENTS)
+
+    async def _write(self, payload):
+        from winrt.windows.storage.streams import DataWriter
+        from winrt.windows.devices.bluetooth.genericattributeprofile import GattWriteOption
+        writer = DataWriter()
+        for b in payload:
+            writer.write_byte(b)
+        buf = writer.detach_buffer()
+        status = await self.write_char.write_value_with_option_async(buf, GattWriteOption.WRITE_WITH_RESPONSE)
+        if status != self.success:
+            raise RuntimeError(f"GATT write status {status}")
+
+    async def _read(self, characteristic=None):
+        from winrt.windows.storage.streams import DataReader
+        result = await (characteristic or self.read_char).read_value_with_cache_mode_async(self.uncached)
+        if result.status != self.success:
+            raise RuntimeError(f"GATT read status {result.status}")
+        reader = DataReader.from_buffer(result.value)
+        return bytes(reader.read_byte() for _ in range(reader.unconsumed_buffer_length))
+
+    async def _rpc(self, cmd, args, reply):
+        if 0xD1 <= cmd <= 0xD8:
+            raise RuntimeError("Firmware Update requires USB")
+        payload = bytes((0xFA, cmd, *args))
+        if len(payload) > 32:
+            raise RuntimeError("Request too long")
+        payload = payload.ljust(32, b"\x00")
+        self.seq = self.seq % 255 + 1
+        seq = self.seq
+        await self._write(bytes((seq, 0)) + payload[:16])
+        await self._write(bytes((seq, 1)) + payload[16:])
+        while True:
+            frame = await self._read()
+            if len(frame) != 20:
+                raise RuntimeError("Invalid BLE response length")
+            if frame[0] != seq:
+                raise RuntimeError("Lost BLE transaction; reconnect")
+            if frame[1] != 0:
+                break
+            await asyncio.sleep(0.025)
+        if frame[1] == 3:
+            raise RuntimeError(f"Firmware rejected FA {cmd:02X}: rc={int.from_bytes(frame[4:8], 'little', signed=True)}")
+        if not reply:
+            if frame[1] != 2:
+                raise RuntimeError("Unexpected reply to no-response command")
+            return None
+        if frame[1:4] != bytes((1, 0, 0)):
+            raise RuntimeError("Unexpected response status")
+        await self._write(bytes((seq, 2)))
+        second = await self._read()
+        if len(second) != 20 or second[:4] != bytes((seq, 1, 1, 0)):
+            raise RuntimeError("Missing second BLE response fragment")
+        return frame[4:] + second[4:]
+
+    def rpc(self, cmd, args=(), reply=True, timeout=1800):
+        # ATT round trips are slower than USB; never resend after timeout.
+        try:
+            return self.loop.run_until_complete(asyncio.wait_for(
+                self._rpc(cmd, args, reply), max(5, timeout / 1000)))
+        except Exception as exc:
+            raise self.error(f"BLE FA {cmd:02X}: {exc or type(exc).__name__}. Reconnect before retrying.") from exc
+
+    async def _events(self, limit):
+        packets=[]
+        for _ in range(min(4, limit)):
+            frame=await self._read(self.event_char)
+            if len(frame)!=20 or frame[0]>4:
+                raise RuntimeError("Invalid BLE test-event report")
+            if frame[1]:
+                packets.append(b'[HOST] WARN BLE test event queue overflow'.ljust(64,b'\0'))
+            for i in range(frame[0]):
+                typ,a,b,d=frame[4+4*i:8+4*i]
+                if typ==1 and a<=16 and b<=7 and d<=1:
+                    line=f"[MATRIX_RAW] {'PRESS' if d else 'RELEASE'} R{a} S{b}"
+                elif typ==2 and a<=1 and b<=1:
+                    line=f"[ENCODER] ENC{a+1} DIR={'CW' if b else 'CCW'} STEP={'+' if b else '-'}1"
+                else:
+                    raise RuntimeError("Invalid BLE physical test event")
+                packets.append(line.encode('ascii').ljust(64,b'\0'))
+            if not frame[2]:break
+        return packets
+
+    def debug_packets(self, limit=32):
+        # Translate genuine queued physical events for the existing App decoder.
+        # Full verbose diagnostic output remains on RTT/USB.
+        now=time.monotonic()
+        if now<self.next_events or self.event_char is None:return ()
+        self.next_events=now+.04
+        try:
+            return self.loop.run_until_complete(asyncio.wait_for(self._events(limit),5))
+        except Exception as exc:
+            raise self.error(f"BLE test-event read failed: {exc}") from exc
+
+    async def _battery_level(self):
+        if self.bas_char is None:
+            result = await self.device.get_gatt_services_for_uuid_with_cache_mode_async(uuid.UUID("0000180f-0000-1000-8000-00805f9b34fb"), self.uncached)
+            if result.status != self.success or len(result.services)!=1:return None
+            self.bas_service=result.services[0]
+            result=await self.bas_service.get_characteristics_for_uuid_with_cache_mode_async(uuid.UUID("00002a19-0000-1000-8000-00805f9b34fb"),self.uncached)
+            if result.status!=self.success or len(result.characteristics)!=1:return None
+            self.bas_char=result.characteristics[0]
+        value=await self._read(self.bas_char)
+        return value[0] if len(value)==1 and value[0]<=100 else None
+
+    def battery_level(self):
+        # BAS is optional: failure must not interrupt PWR01 recording.
+        try:return self.loop.run_until_complete(asyncio.wait_for(self._battery_level(),3))
+        except Exception:return None
+
+    def close(self):
+        for obj in (self.bas_service, self.service, self.device):
+            if obj is not None:
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+        if not self.loop.is_closed():
+            self.loop.close()
