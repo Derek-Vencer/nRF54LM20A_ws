@@ -939,6 +939,14 @@ int wireless_power_soc(void)
        wireless_input_vbus_present()!=(bool)recorder_sample.external)return -ENODATA;
     return battery_soc<0?-ENODATA:battery_soc;
 }
+bool wireless_power_dfu_allowed(void)
+{
+    int64_t now=k_uptime_get();
+    return wireless_power_transport_allowed(now)&&wireless_power_soc()>=50&&
+           (recorder_sample.valid&1u)&&recorder_sample.u8v>=3800u&&adc_latest.values[U6_VBAT]>=3800&&
+           adc_ready&&now>=adc_latest.t&&now-adc_latest.t<=1500&&
+           ((adc_latest.valid&((1u<<U6_VBAT)|(1u<<U6_VSYS)))==((1u<<U6_VBAT)|(1u<<U6_VSYS)))&&adc_latest.values[U6_VSYS]>=3500;
+}
 void wireless_power_telemetry_read(uint8_t out[POWER_TELEMETRY_SIZE])
 {
     int64_t now=k_uptime_get();
