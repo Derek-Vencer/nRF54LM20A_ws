@@ -423,6 +423,27 @@ int km_nv_dfu_write(const uint8_t *data,size_t n)
     rc=km_nv_dfu_read(verify,n);
     return rc<0?(int)rc:memcmp(data,verify,n)?-EIO:0;
 }
+/* Separate record, bound to the exact signed manifest; USB marks slot zero. */
+#define DFU_BLE_SLOT_ID UINT32_C(0x57444632)
+int km_nv_dfu_slot_read(const uint8_t *manifest,uint8_t *slot)
+{
+    uint8_t record[KDF_MANIFEST+1u];
+    if(!km_nv_dfu_ready()||!manifest||!slot)return -EIO;
+    if(zms_get_data_length(&fs,DFU_BLE_SLOT_ID)!=(ssize_t)sizeof(record)||
+       zms_read(&fs,DFU_BLE_SLOT_ID,record,sizeof(record))!=(ssize_t)sizeof(record)||
+       memcmp(record,manifest,KDF_MANIFEST)||record[KDF_MANIFEST]>4u)return -EINVAL;
+    *slot=record[KDF_MANIFEST];return 0;
+}
+int km_nv_dfu_slot_write(const uint8_t *manifest,uint8_t slot)
+{
+    uint8_t record[KDF_MANIFEST+1u],saved=0xff;
+    if(!km_nv_dfu_ready()||!manifest||slot>4u)return -EINVAL;
+    memcpy(record,manifest,KDF_MANIFEST);record[KDF_MANIFEST]=slot;
+    ssize_t rc=zms_write(&fs,DFU_BLE_SLOT_ID,record,sizeof(record));
+    if(rc<0)return (int)rc;
+    if(rc&&rc!=(ssize_t)sizeof(record))return -EIO;
+    return km_nv_dfu_slot_read(manifest,&saved)||saved!=slot?-EIO:0;
+}
 #endif
 
 #if NRF54LM20A_RGB_LAB
