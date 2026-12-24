@@ -668,12 +668,12 @@ int main(void)
         (void)wireless_ready;
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
         bool power_ok=wireless_power_transport_allowed(now);
+        bool dfu_locked=dfu_usb_locked(),dfu_owned=dfu_usb_input_owned();
         if(ble_init_pending&&!dfu_locked){
             ble_init_pending=false;
             (void)wireless_ble_init();
         }
         bool ble_ok=wireless_ble_available();
-        bool dfu_locked=dfu_usb_locked(),dfu_owned=dfu_usb_input_owned();
         bool vbus=wireless_input_vbus_present(),sw=wireless_input_wireless_switch();
         wireless_mode=wl_local_allowed(power_ok,dfu_locked,dfu_owned);
         bool ble_mode=wl_ble_allowed(wireless_mode,ble_ok);
