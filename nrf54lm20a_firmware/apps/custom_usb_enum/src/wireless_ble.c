@@ -5,6 +5,7 @@
 #include "keymap_hid_lab.h"
 #include "raw_api_hid.h"
 #include "wireless_power.h"
+#include "dfu_usb.h"
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/sys/byteorder.h>
 #include <stdio.h>
@@ -65,8 +66,8 @@ static bool selected_peer(struct bt_conn *c)
 static struct k_spinlock cfg_lock;
 static uint32_t cfg_epoch;
 static int64_t cfg_notify_deadline;
-static bool cfg_first,cfg_queued,cfg_processing,cfg_fast;
-static uint8_t cfg_seq,cfg_part,cfg_status,cfg_notify_pending,cfg_req[32],cfg_reply[32];
+static bool cfg_first,cfg_queued,cfg_processing,cfg_fast,cfg_dfu;
+static uint8_t cfg_seq,cfg_part,cfg_status,cfg_notify_pending,cfg_req[DFU_BLE_MAX_DATA+7u],cfg_reply[32]; static size_t cfg_len;
 static atomic_t bas_level=ATOMIC_INIT(-1);
 static bool cfg_authorized(struct bt_conn *c)
 {
@@ -74,44 +75,47 @@ static bool cfg_authorized(struct bt_conn *c)
 }
 static void cfg_reset_locked(uint32_t epoch)
 {
-    cfg_epoch=epoch;cfg_first=false;cfg_queued=false;cfg_processing=false;cfg_fast=false;cfg_notify_pending=0;
+    cfg_epoch=epoch;cfg_first=false;cfg_queued=false;cfg_processing=false;cfg_fast=false;cfg_dfu=false;cfg_len=0;cfg_notify_pending=0;
     cfg_seq=0;cfg_part=0;cfg_status=0;
     memset(cfg_req,0,sizeof(cfg_req));memset(cfg_reply,0,sizeof(cfg_reply));
 }
 static ssize_t cfg_write_common(struct bt_conn *c,const struct bt_gatt_attr *attr,
-                         const void *buf,uint16_t len,uint16_t offset,uint8_t flags,bool fast)
+                         const void *buf,uint16_t len,uint16_t offset,uint8_t flags,bool fast,bool dfu)
 {
     ARG_UNUSED(attr);
     if(!cfg_authorized(c))return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
-    if(offset||flags||!buf||(len!=18u&&(fast?len!=34u:len!=2u)))return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+    if(offset||flags||!buf||(len!=18u&&(dfu?(len!=2u&&(len<4u||len>sizeof(cfg_req)+2u)):(fast?len!=34u:len!=2u))))return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
     const uint8_t *p=buf;
     if(!p[0])return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     k_spinlock_key_t k=k_spin_lock(&cfg_lock);
     uint32_t epoch=(uint32_t)atomic_get(&link_epoch);
     if(cfg_epoch!=epoch)cfg_reset_locked(epoch);
     ssize_t rc=len;
-    if(!fast&&len==2u&&p[1]==2u&&p[0]==cfg_seq&&cfg_status==1u&&!cfg_fast)cfg_part=1;
-    else if(fast&&len==34u&&p[1]==3u&&p[0]!=cfg_seq&&!cfg_queued&&!cfg_processing&&!cfg_notify_pending){
-        cfg_seq=p[0];cfg_part=0;cfg_status=0;cfg_fast=true;cfg_first=false;cfg_queued=true;
-        memset(cfg_reply,0,sizeof(cfg_reply));memcpy(cfg_req,p+2,32u);
+    if(!fast&&len==2u&&p[1]==2u&&p[0]==cfg_seq&&cfg_status==1u&&!cfg_fast&&cfg_dfu==dfu)cfg_part=1;
+    else if(((fast&&len==34u)||(dfu&&len>=4u))&&p[1]==3u&&p[0]!=cfg_seq&&!cfg_queued&&!cfg_processing&&!cfg_notify_pending){
+        cfg_seq=p[0];cfg_part=0;cfg_status=0;cfg_fast=fast;cfg_dfu=dfu;cfg_len=len-2u;cfg_first=false;cfg_queued=true;
+        memset(cfg_reply,0,sizeof(cfg_reply));memcpy(cfg_req,p+2,cfg_len);
     }else if(len==18u&&p[1]==0u&&p[0]!=cfg_seq&&!cfg_queued&&!cfg_processing&&!cfg_notify_pending){
-        cfg_seq=p[0];cfg_part=0;cfg_status=0;cfg_first=true;cfg_fast=fast;
+        cfg_seq=p[0];cfg_part=0;cfg_status=0;cfg_first=true;cfg_fast=fast;cfg_dfu=dfu;cfg_len=32u;
         memset(cfg_reply,0,sizeof(cfg_reply));memcpy(cfg_req,p+2,16u);
-    }else if(len==18u&&p[1]==1u&&cfg_fast==fast&&cfg_first&&p[0]==cfg_seq&&!cfg_queued&&!cfg_processing&&!cfg_notify_pending){
+    }else if(len==18u&&p[1]==1u&&cfg_fast==fast&&cfg_dfu==dfu&&cfg_first&&p[0]==cfg_seq&&!cfg_queued&&!cfg_processing&&!cfg_notify_pending){
         memcpy(cfg_req+16,p+2,16u);cfg_first=false;cfg_queued=true;
     }else rc=BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
     k_spin_unlock(&cfg_lock,k);return rc;
 }
 static ssize_t cfg_write(struct bt_conn *c,const struct bt_gatt_attr *attr,
                          const void *buf,uint16_t len,uint16_t offset,uint8_t flags)
-{return cfg_write_common(c,attr,buf,len,offset,flags,false);}
+{return cfg_write_common(c,attr,buf,len,offset,flags,false,false);}
 static ssize_t cfg_fast_write(struct bt_conn *c,const struct bt_gatt_attr *attr,
                          const void *buf,uint16_t len,uint16_t offset,uint8_t flags)
 {
     if(!cfg_authorized(c)||!bt_gatt_is_subscribed(c,attr,BT_GATT_CCC_NOTIFY))
         return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
-    return cfg_write_common(c,attr,buf,len,offset,flags,true);
+    return cfg_write_common(c,attr,buf,len,offset,flags,true,false);
 }
+static ssize_t dfu_write(struct bt_conn *c,const struct bt_gatt_attr *attr,
+                         const void *buf,uint16_t len,uint16_t offset,uint8_t flags)
+{return cfg_write_common(c,attr,buf,len,offset,flags,false,true);}
 static ssize_t cfg_read(struct bt_conn *c,const struct bt_gatt_attr *attr,
                         void *buf,uint16_t len,uint16_t offset)
 {
@@ -177,7 +181,9 @@ BT_GATT_SERVICE_DEFINE(wl_config,
     BT_GATT_CHARACTERISTIC(CFG_UUID(4),BT_GATT_CHRC_READ,BT_GATT_PERM_READ_ENCRYPT,test_read,NULL,NULL),
     BT_GATT_CHARACTERISTIC(CFG_UUID(5),BT_GATT_CHRC_WRITE|BT_GATT_CHRC_NOTIFY,
         BT_GATT_PERM_WRITE_ENCRYPT,NULL,cfg_fast_write,NULL),
-    BT_GATT_CCC(NULL,BT_GATT_PERM_READ_ENCRYPT|BT_GATT_PERM_WRITE_ENCRYPT)
+    BT_GATT_CCC(NULL,BT_GATT_PERM_READ_ENCRYPT|BT_GATT_PERM_WRITE_ENCRYPT),
+    BT_GATT_CHARACTERISTIC(CFG_UUID(6),BT_GATT_CHRC_WRITE,BT_GATT_PERM_WRITE_ENCRYPT,NULL,dfu_write,NULL),
+    BT_GATT_CHARACTERISTIC(CFG_UUID(7),BT_GATT_CHRC_READ,BT_GATT_PERM_READ_ENCRYPT,cfg_read,NULL,NULL)
 );
 /* Standard BAS UUIDs. No fabricated 100% when gauge data is unavailable. */
 static ssize_t bas_read(struct bt_conn *c,const struct bt_gatt_attr *attr,
@@ -192,7 +198,9 @@ BT_GATT_SERVICE_DEFINE(wl_bas,
     BT_GATT_PRIMARY_SERVICE(BT_UUID_DECLARE_16(0x180f)),
     BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_16(0x2a19),BT_GATT_CHRC_READ|BT_GATT_CHRC_NOTIFY,
         BT_GATT_PERM_READ_ENCRYPT,bas_read,NULL,NULL),
-    BT_GATT_CCC(NULL,BT_GATT_PERM_READ_ENCRYPT|BT_GATT_PERM_WRITE_ENCRYPT)
+    BT_GATT_CCC(NULL,BT_GATT_PERM_READ_ENCRYPT|BT_GATT_PERM_WRITE_ENCRYPT),
+    BT_GATT_CHARACTERISTIC(CFG_UUID(6),BT_GATT_CHRC_WRITE,BT_GATT_PERM_WRITE_ENCRYPT,NULL,dfu_write,NULL),
+    BT_GATT_CHARACTERISTIC(CFG_UUID(7),BT_GATT_CHRC_READ,BT_GATT_PERM_READ_ENCRYPT,cfg_read,NULL,NULL)
 );
 /* Fast path is read-only. Destructive and mutation requests keep the legacy
  * acknowledged RPC, including factory-reset and all USB-only DFU gates. */
@@ -281,15 +289,15 @@ void wireless_ble_config_service(void)
             if(!bt_gatt_notify(c,&wl_bas.attrs[2],&v,1))sent=level;
         }
     }else sent=-1;
-    uint8_t req[32],reply[32]={0},seq=0;bool fast=false;
+    uint8_t req[DFU_BLE_MAX_DATA+7u],reply[32]={0},seq=0;bool fast=false,dfu=false;size_t len=0;
     k_spinlock_key_t k=k_spin_lock(&cfg_lock);
     if(cfg_epoch!=epoch)cfg_reset_locked(epoch);
     if(cfg_queued&&!cfg_processing){
-        seq=cfg_seq;fast=cfg_fast;memcpy(req,cfg_req,sizeof(req));cfg_queued=false;cfg_processing=true;
+        seq=cfg_seq;fast=cfg_fast;dfu=cfg_dfu;len=cfg_len;memcpy(req,cfg_req,len);cfg_queued=false;cfg_processing=true;
     }
     k_spin_unlock(&cfg_lock,k);
     if(seq&&cfg_authorized(c)&&epoch==(uint32_t)atomic_get(&link_epoch)){
-        int rc=fast&&!cfg_fast_read_only(req)?-ENOTSUP:raw_api_transport_dispatch(req,sizeof(req),reply,true);
+        int rc=dfu?dfu_ble_api(req,len,reply,epoch,(uint8_t)atomic_get(&selected_id)):fast&&!cfg_fast_read_only(req)?-ENOTSUP:raw_api_transport_dispatch(req,len,reply,true);
         k=k_spin_lock(&cfg_lock);
         if(cfg_epoch==epoch&&cfg_seq==seq&&epoch==(uint32_t)atomic_get(&link_epoch)){
             cfg_processing=false;cfg_part=0;
@@ -300,7 +308,7 @@ void wireless_ble_config_service(void)
         k_spin_unlock(&cfg_lock,k);
     }
     cfg_notify_service(c,epoch);
-    if(cfg_authorized(c)&&epoch==(uint32_t)atomic_get(&link_epoch))cfg_perf_service(c,epoch,seq&&fast);
+    if(cfg_authorized(c)&&epoch==(uint32_t)atomic_get(&link_epoch))cfg_perf_service(c,epoch,seq&&(fast||dfu));
     bt_conn_unref(c);
 }
 static void notify_changed(enum bt_hids_notify_evt evt)
@@ -408,12 +416,12 @@ static int identities(void)
     bt_addr_le_t addresses[CONFIG_BT_ID_MAX];
     size_t count=ARRAY_SIZE(addresses);
     bt_id_get(addresses,&count);
-    if(!count)return -EIO;
+    if(!count||(dfu_ble_trial_slot()&&count!=CONFIG_BT_ID_MAX))return -EIO;
     for(size_t i=1;i<count&&i<=BT_CHANNELS;++i){
         /* Existing IDs must be static random, never the public/default ID.
          * An empty slot is reset in place, not assigned to a different channel. */
         if(!bt_addr_le_cmp(&addresses[i],BT_ADDR_LE_ANY)){
-            int id=bt_id_reset((uint8_t)i,NULL,NULL);
+            if(dfu_ble_trial_slot())return -EIO; int id=bt_id_reset((uint8_t)i,NULL,NULL);
             if(id!=(int)i)return id<0?id:-EIO;
         }else if(addresses[i].type!=BT_ADDR_LE_RANDOM||
                  (addresses[i].a.val[5]&0xc0u)!=0xc0u)return -EINVAL;
@@ -503,7 +511,7 @@ static int start_adv(uint8_t id,bool pair)
     param.id=id;
     int n=snprintf(channel_name,sizeof(channel_name),"nRF54LM20A Keyboard BT%u",id);
     if(n<0||n>29||(size_t)n>=sizeof(channel_name))return -EINVAL;
-    rc=bt_set_name(channel_name);
+    rc=dfu_ble_trial_slot()?0:bt_set_name(channel_name);
     if(rc)return rc;
     const struct bt_data sd[]={BT_DATA(BT_DATA_NAME_COMPLETE,channel_name,(size_t)n)};
     atomic_set(&selected_id,id);
@@ -564,12 +572,12 @@ void wireless_ble_enable(bool on)
     identity_wait=false;
     awaiting_pair=false;
     pair_candidate=-1;
-    requested_event=on?WL_CH_SELECT:WL_CH_CANCEL;
+    requested_event=on?WL_CH_SELECT:WL_CH_CANCEL; if(on&&dfu_ble_trial_slot())requested_channel=dfu_ble_trial_slot()-1u;
     if(!on){atomic_clear(&pairing);atomic_set(&paired_channel,-1);}
 }
 void wireless_ble_request(enum wl_ch_event e,uint8_t channel)
 {
-    if(!atomic_get(&enabled)||channel>WL_CH_RF)return;
+    if(dfu_usb_locked()||!atomic_get(&enabled)||channel>WL_CH_RF)return;
     if(e!=WL_CH_SELECT&&e!=WL_CH_PAIR&&e!=WL_CH_RF_RESERVED&&e!=WL_CH_PAIR_TIMEOUT)return;
     requested_channel=channel;requested_event=e;pending=true;
     const char *action=e==WL_CH_PAIR?"PAIR":e==WL_CH_SELECT?"SELECT":
@@ -686,6 +694,34 @@ bool wireless_ble_ready(void)
 {
     return initialized&&atomic_get(&enabled)&&atomic_get(&secured)&&
            !atomic_get(&suspended)&&!pending&&!awaiting_pair;
+}
+struct dfu_bond_match {const bt_addr_le_t *addr;bool found;};
+static void dfu_bond_check(const struct bt_bond_info *info,void *data)
+{
+    struct dfu_bond_match *m=data;
+    if(!bt_addr_le_cmp(m->addr,&info->addr))m->found=true;
+}
+bool wireless_ble_dfu_link(uint32_t epoch,uint8_t slot)
+{
+    if(!wireless_ble_ready()||!bt_settings_shared_healthy()||
+       epoch!=(uint32_t)atomic_get(&link_epoch)||!slot||slot>BT_CHANNELS||
+       slot!=(uint8_t)atomic_get(&selected_id))return false;
+    struct bt_conn *c=peer_get();
+    if(!c)return false;
+    /* Stored bond consistency checked once per link epoch; every subsequent
+     * packet still checks encrypted peer identity, epoch and backend health. */
+    static uint32_t checked_epoch;
+    static bool checked;
+    unsigned int counts[BT_CHANNELS];
+    int live=channel_bond_snapshot(counts);
+    if(!checked||checked_epoch!=epoch){
+        int saved=bt_settings_shared_count_bonds();
+        checked=live>=0&&live==saved;checked_epoch=epoch;
+    }
+    struct dfu_bond_match m={.addr=bt_conn_get_dst(c)};
+    if(m.addr)bt_foreach_bond(slot,dfu_bond_check,&m);
+    bool ok=cfg_authorized(c)&&m.found&&checked&&live>=0&&counts[slot-1u]==1u;
+    bt_conn_unref(c);return ok;
 }
 uint32_t wireless_ble_epoch(void){return (uint32_t)atomic_get(&link_epoch);}
 uint8_t wireless_ble_leds(void){return wireless_ble_ready()?(uint8_t)atomic_get(&leds):0;}
