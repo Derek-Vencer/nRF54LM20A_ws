@@ -115,6 +115,16 @@ int raw_api_selftest(void)
             CHECK(raw_api_dispatch(&k,"x",q,6,out)==1&&out[0]==3&&out[1]==2&&out[2]==q[4]&&out[3]==q[5]&&out[4]==q[6]&&out[5]==q[7]);
         }
     }
+    memset(q,0,sizeof(q));q[0]=0xfa;q[1]=RAW_API_KEY_BATCH;q[2]=3;q[3]=2;q[4]=12;
+    for(unsigned int i=0;i<12u;++i)q[5+i]=(uint8_t)(i*11u);
+    CHECK(raw_api_dispatch(&k,"x",q,17,out)==1&&out[0]=='K'&&out[1]=='B'&&out[5]==12);
+    for(unsigned int i=0;i<12u;++i){
+        uint16_t a=(uint16_t)((uint16_t)out[8+2*i]<<8|out[9+2*i]);
+        CHECK(a==k.map[2][2][q[5+i]%8u][q[5+i]/8u]);
+    }
+    q[4]=13;CHECK(raw_api_dispatch(&k,"x",q,32,out)<0);
+    q[4]=1;q[5]=255;CHECK(raw_api_dispatch(&k,"x",q,32,out)<0);
+    q[5]=0;CHECK(raw_api_dispatch(&k,"x",q,5,out)<0);
     q[1]=0x03;CHECK(raw_api_dispatch(&k,"x",q,32,out)<0);
     q[0]=0;CHECK(raw_api_dispatch(&k,"x",q,32,out)<0);
     return 0;

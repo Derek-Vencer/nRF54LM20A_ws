@@ -152,6 +152,10 @@ int raw_api_transport_dispatch(const uint8_t *q,size_t len,uint8_t out[RAW_API_S
 #endif
             out[5]=NRF54LM20A_KEYMAP_HID;
             out[6]=NRF54LM20A_RGB_LAB;
+            out[11]=NRF54LM20A_KEYMAP_HID; /* FA71 read-only batch */
+#if NRF54LM20A_KEYMAP_STORAGE && !defined(NRF54LM20A_WIRELESS_DFU)
+            out[12]=1; /* FA72 occupied slot bitmap */
+#endif
 #ifdef NRF54LM20A_WIRELESS_POWER_LAB
             out[7]=1; /* independent power telemetry, PWR01 */
 #endif

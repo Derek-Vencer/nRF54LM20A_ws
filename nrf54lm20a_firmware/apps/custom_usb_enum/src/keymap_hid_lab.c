@@ -621,7 +621,7 @@ int km_lab_api(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE])
         if(dfu_usb_locked()){
             switch(q[1]){
             case 0x01:case RAW_API_PROFILE_GET:case RAW_API_LAYER_GET:
-            case KM_NV_STATUS_GET:case 0x6b:case RAW_API_KEY_GET:case RAW_API_SOCD_GET:
+            case KM_NV_STATUS_GET:case 0x6b:case RAW_API_KEY_GET:case RAW_API_KEY_BATCH:case RAW_API_SLOT_BITMAP:case RAW_API_SOCD_GET:
             case KM_MT_GET:case KM_MT_INFO:
             case KM_TG_GET:case KM_TG_INFO:
             case KM_MACRO_CMD_INFO:case KM_MACRO_CMD_READ:break;
@@ -643,6 +643,16 @@ int km_lab_api(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE])
     if(failed&&q&&len>=2&&q[0]==0xfa&&q[1]==RAW_API_LAYER_SET)return -EIO;
 #if NRF54LM20A_KEYMAP_STORAGE
     if(q&&out&&len>=2&&len<=RAW_API_SIZE&&q[0]==0xfa){
+        if(q[1]==RAW_API_SLOT_BITMAP){
+            if(len<3u||q[2]>1u)return -EINVAL;
+            memset(out,0,RAW_API_SIZE);memcpy(out,"SB\x01",3);
+            out[3]=q[2];out[5]=km_nv_mt_ready();
+            for(unsigned int i=0;i<128u;++i){
+                bool used=q[2]?modtap.toggle.config.slots[i][0]!=0u:modtap.config.slots[i][0]!=0u;
+                if(used){out[6u+i/8u]|=(uint8_t)(1u<<(i%8u));++out[4];}
+            }
+            return 1;
+        }
         if(q[1]==KM_NV_STATUS_GET){km_nv_reply(&keymap,0,out);return 1;}
         if(q[1]>=KM_TG_GET&&q[1]<=KM_TG_RELEASE){
             int rc=km_tg_api(&modtap,&keymap,q,len,out,storage_idle(),

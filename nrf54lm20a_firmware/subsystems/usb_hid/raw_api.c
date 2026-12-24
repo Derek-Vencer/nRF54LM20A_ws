@@ -60,6 +60,22 @@ int raw_api_dispatch(struct km_state *k,const char *version,
         out[0]=rc==0?0u:rc==-EEXIST?2u:rc==-EBUSY?3u:1u;
         return 1;
     }
+    case RAW_API_KEY_BATCH: {
+        /* FA 71 P L count packed(R*8+S) ...; KB01 P L count 16-bit
+         * ordered coordinate tag, then up to twelve BE16 actions. */
+        if(len<5u||q[2]<1u||q[2]>KM_PROFILES||q[3]>=KM_LAYERS||
+           !q[4]||q[4]>RAW_API_BATCH_MAX||len<5u+q[4])return -EINVAL;
+        uint16_t tag=0;
+        for(unsigned int i=0;i<q[4];++i){
+            r=q[5u+i]/8u;s=q[5u+i]%8u;
+            if(r>=NRF54LM20A_MATRIX_R||s>=NRF54LM20A_MATRIX_S)return -ERANGE;
+            tag=(uint16_t)(tag*31u+q[5u+i]);
+            km_action a=k->map[q[2]-1u][q[3]][s][r];
+            out[8u+2u*i]=(uint8_t)(a>>8);out[9u+2u*i]=(uint8_t)a;
+        }
+        out[0]='K';out[1]='B';out[2]=1;out[3]=q[2];out[4]=q[3];out[5]=q[4];
+        out[6]=(uint8_t)tag;out[7]=(uint8_t)(tag>>8);return 1;
+    }
     case RAW_API_KEY_SET:
     case RAW_API_KEY_GET:
         if(len<(q[1]==RAW_API_KEY_SET?8u:6u))return -EINVAL;

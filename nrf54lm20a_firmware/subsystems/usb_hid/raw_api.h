@@ -10,6 +10,9 @@
 #define RAW_API_LAYER_GET 0x69u
 #define RAW_API_KEY_SET 0x62u
 #define RAW_API_KEY_GET 0x70u
+#define RAW_API_KEY_BATCH 0x71u
+#define RAW_API_SLOT_BITMAP 0x72u
+#define RAW_API_BATCH_MAX 12u
 #define RAW_API_SOCD_GET 0xb2u
 #define RAW_API_SOCD_SET 0xb3u
 #define RAW_API_SOCD_CLEAR 0xb4u
