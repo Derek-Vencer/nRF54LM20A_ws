@@ -601,7 +601,7 @@ int main(void)
      * during the DFU lock; initialize once after confirmation. */
     bool ble_init_pending=true;
 #if NRF54LM20A_USB_DFU
-    if(dfu_usb_locked())printk("[BT] INIT_DEFERRED DFU_LOCK\n");
+    if(dfu_usb_locked()&&!dfu_ble_trial_slot())printk("[BT] INIT_DEFERRED DFU_LOCK\n");
     else
 #endif
     {ble_init_pending=false;(void)wireless_ble_init();}
@@ -669,13 +669,13 @@ int main(void)
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
         bool power_ok=wireless_power_transport_allowed(now);
         bool dfu_locked=dfu_usb_locked(),dfu_owned=dfu_usb_input_owned();
-        if(ble_init_pending&&!dfu_locked){
+        if(ble_init_pending&&(!dfu_locked||dfu_ble_trial_slot())){
             ble_init_pending=false;
             (void)wireless_ble_init();
         }
         bool ble_ok=wireless_ble_available();
         bool vbus=wireless_input_vbus_present(),sw=wireless_input_wireless_switch();
-        wireless_mode=wl_local_allowed(power_ok,dfu_locked,dfu_owned);
+        wireless_mode=wl_local_allowed(power_ok,dfu_locked,dfu_owned)||(power_ok&&dfu_ble_keep_radio());
         bool ble_mode=wl_ble_allowed(wireless_mode,ble_ok);
         atomic_val_t supply=wireless_mode?(vbus?2:1):0;
         if(atomic_set(&rgb_wireless_supply,supply)!=supply&&supply)
