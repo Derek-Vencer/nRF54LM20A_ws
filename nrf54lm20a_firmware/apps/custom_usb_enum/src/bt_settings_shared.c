@@ -2,6 +2,7 @@
  * integrated and verified against the NCS target. */
 #include "bt_settings_shared.h"
 #include "bt_settings_record.h"
+#include "dfu_usb.h"
 #include <errno.h>
 #include <string.h>
 #include <zephyr/kernel.h>
@@ -133,7 +134,7 @@ static int save(struct settings_store *cs,const char *name,const char *val,size_
         if(rc>=0){
             if(!pending&&rc==n&&!memcmp(current,staged,(size_t)n))rc=0;
             else {
-                int expected=rc;
+                if(dfu_usb_locked()){k_mutex_unlock(&bt_settings_lock);return -EBUSY;} int expected=rc;
                 stage="commit";
                 rc=commit_record(staged,(size_t)expected);
                 if(retryable(rc)){
@@ -151,7 +152,7 @@ static int save(struct settings_store *cs,const char *name,const char *val,size_
 }
 void bt_settings_shared_service(void)
 {
-    if(!atomic_get(&retry_pending))return;
+    if(dfu_usb_locked()||!atomic_get(&retry_pending))return;
     k_mutex_lock(&bt_settings_lock,K_FOREVER);
     if(atomic_get(&retry_pending)&&k_uptime_get()>=retry_at){
         int rc=commit_record(retry_record,retry_len);
