@@ -49,3 +49,4 @@ Use arm-zephyr-eabi-nm -n <elf> | grep -E '(_SEGGER_RTT|dongle_boot_stage| main)
 J-Link read dongle_boot_stage: d0610001 main first store; d0610002 after first printk; d0610003 before USB start; d0610004 USB init succeeded; d06100ff USB init failed.
 No marker means main() not yet proven (RAM may contain uninitialized or stale data); compare debugger PC and fresh reset.
 This does not fix GRTC hardware and is not a replacement for final GRTC/RF validation.
+Build fix: v0.1.3 initial build failed in sys/clock.h because SYS_CLOCK_HW_CYCLES_PER_SEC was empty after selecting SysTick. Set 128000000 explicitly, consistent with the observed compiler define NRF_CONFIG_CPU_FREQ_MHZ=128 and board HFPLL. Export checks actual Kconfig. Physical timing remains unverified.

@@ -23,6 +23,7 @@ if [[ "$role" == systick ]]; then
     if grep -Eq '^CONFIG_(NRF_GRTC_TIMER|NRF_GRTC_START_SYSCOUNTER|ESB)=y$' "$out/zephyr/.config"; then
         echo "ERROR: GRTC or ESB still enabled; refusing export"; exit 1
     fi
+    grep -qx "CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC=128000000" "$out/zephyr/.config" || { echo "ERROR: diagnostic SysTick clock must be 128 MHz; refusing export"; exit 1; }
     grep -E '^CONFIG_(CORTEX_M_SYSTICK|SYS_CLOCK_HW_CYCLES_PER_SEC|SYS_CLOCK_TICKS_PER_SEC)=' "$out/zephyr/.config"
 else
     grep -qx "CONFIG_NRF_GRTC_TIMER_SOURCE_LFLPRC=y" "$out/zephyr/.config" || { echo "ERROR: GRTC LFLPRC selection not applied; refusing export"; exit 1; }
