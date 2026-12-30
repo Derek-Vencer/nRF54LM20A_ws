@@ -5,7 +5,7 @@ sdk="${NRF54LM20A_SDK_ROOT:-$HOME/ncs/v3.4.3}"
 role="${1:-rf}"
 case "$role" in
   systick) dest=RF_DONGLE_USB_SYSTICK_V013; file=dongle_v0.1.3_usb_systick.hex
-    extra=(-- "-DCONF_FILE=$app/apps/dongle_rf_probe/systick.conf" "-DEXTRA_DTC_OVERLAY_FILE=$app/apps/dongle_rf_probe/usb_only.overlay");;
+    extra=(-- "-DCONF_FILE=$app/apps/dongle_rf_probe/systick.conf" "-DEXTRA_DTC_OVERLAY_FILE=$app/apps/dongle_rf_probe/systick.overlay");;
   usb-only) dest=RF_DONGLE_USB_ONLY_V012; file=dongle_v0.1.2_usb_only.hex
     extra=(-- "-DCONF_FILE=$app/apps/dongle_rf_probe/usb_only.conf" "-DEXTRA_DTC_OVERLAY_FILE=$app/apps/dongle_rf_probe/usb_only.overlay");;
   rf) dest=RF_DONGLE_PROBE_V012; file=dongle_v0.1.2_probe.hex; extra=();;

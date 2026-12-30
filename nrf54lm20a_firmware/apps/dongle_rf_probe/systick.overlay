@@ -1,0 +1,9 @@
+/* Only the dedicated USB SysTick diagnostic changes the CPU timer node.
+ * Do not apply to keyboard or RF GRTC builds.
+ */
+&cpuapp_systick {
+    status = "okay";
+};
+&radio {
+    status = "disabled";
+};
