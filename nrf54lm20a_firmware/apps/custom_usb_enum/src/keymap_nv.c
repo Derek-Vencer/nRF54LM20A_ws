@@ -551,6 +551,34 @@ int km_nv_rgb_write(const uint8_t data[7])
 #include "bt_settings_shared.h"
 #include "bt_settings_record.h"
 BUILD_ASSERT(BT_SETTINGS_MAX_BYTES+256u<SECTOR_SIZE);
+/* Separate, versioned last-BT-slot record; no modifications to bond data,
+ * keymap profiles or the DFU manifest. Zero-based slot (BT1..BT4). */
+#define WL_LAST_BT_SLOT_ID UINT32_C(0x574c5301)
+int km_nv_bt_slot_read(uint8_t *slot)
+{
+    uint8_t record[2];
+    if(!store.ready||!slot)return -EIO;
+    ssize_t n=zms_get_data_length(&fs,WL_LAST_BT_SLOT_ID);
+    if(n<0)return (int)n;
+    if(n!=(ssize_t)sizeof(record)||
+       zms_read(&fs,WL_LAST_BT_SLOT_ID,record,sizeof(record))!=n||
+       record[0]!=1u||record[1]>=4u)return -EINVAL;
+    *slot=record[1];return 0;
+}
+int km_nv_bt_slot_write(uint8_t slot)
+{
+    if(!store.ready||store.blocked||slot>=4u)return -EIO;
+#if NRF54LM20A_USB_DFU
+    if(dfu_usb_locked())return -EBUSY;
+#endif
+    uint8_t check=0xff;
+    if(!km_nv_bt_slot_read(&check)&&check==slot)return 0;
+    uint8_t record[2]={1u,slot};
+    ssize_t rc=zms_write(&fs,WL_LAST_BT_SLOT_ID,record,sizeof(record));
+    if(rc<0)return (int)rc;
+    if(rc&&rc!=(ssize_t)sizeof(record))return -EIO;
+    return km_nv_bt_slot_read(&check)||check!=slot?-EIO:0;
+}
 /* Only the Bluetooth settings backend accesses this unique record ID.
  * Its mutex protects the compound read/modify/write; ZMS serializes individual
  * operations across the different application record IDs. Mount once only. */
