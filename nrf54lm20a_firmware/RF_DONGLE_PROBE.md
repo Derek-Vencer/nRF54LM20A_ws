@@ -50,3 +50,5 @@ J-Link read dongle_boot_stage: d0610001 main first store; d0610002 after first p
 No marker means main() not yet proven (RAM may contain uninitialized or stale data); compare debugger PC and fresh reset.
 This does not fix GRTC hardware and is not a replacement for final GRTC/RF validation.
 Build fix: v0.1.3 initial build failed in sys/clock.h because SYS_CLOCK_HW_CYCLES_PER_SEC was empty after selecting SysTick. Set 128000000 explicitly, consistent with the observed compiler define NRF_CONFIG_CPU_FREQ_MHZ=128 and board HFPLL. Export checks actual Kconfig. Physical timing remains unverified.
+
+Second build fix: 128 MHz compilation passed, but the linker reported undefined z_sys_clock_lpm_enter in cortex_m_systick.c. Set Zephyr 4.4 SYSTEM_TIMER_LPM_COMPANION_NONE=y and PM=n for this System ON USB diagnostic; do not implement fake low-power hooks. Check effective config before export. Production low-power behavior is not validated.
