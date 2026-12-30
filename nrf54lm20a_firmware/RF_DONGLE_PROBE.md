@@ -11,3 +11,13 @@ Baseline: keyboard v0.3.0.46 (unchanged). This is not the integrated v0.3.0.47 k
 - App: from tools, py -3.11 -m unittest test_rf_status test_rf_dongle_page; py -3.11 -m PyInstaller --noconfirm --clean --onefile --windowed --hidden-import=hid --collect-submodules winrt nRF54LM20A_Keyboard_Test_v0.1.47.py
 - Host test: ten Python codec/transport tests passed; full NCS compilation and actual PCBA testing are pending.
 - Next phase: opt-in keyboard RF transport integrated with BLE/mode state, authenticated pairing via app with physical USB provisioning, reconnect/storage, RF keyboard reports and bidirectional configuration. Actual RF channel change/hopping and calibrated diagnostics follow testing.
+
+## v0.1.1 USB enumeration diagnosis
+No physical USB enumeration reported after v0.1.0 programming. Cause unconfirmed.
+Use USB-only image first: bash scripts/build_dongle_rf.sh usb-only
+The USB-only build disables ESB and RADIO, preserves PID 9001, logs each USB init step,
+VBUS_READY, RESET, CONFIGURATION and HID readiness. Class triple 00/00/00 matches
+the existing working keyboard USB enumeration implementation. No forced attach
+without VBUS. Start RF test returns -ENOTSUP on this diagnostic image.
+RF build: bash scripts/build_dongle_rf.sh rf (only after USB-only validation).
+New outputs are separate versioned HEX and checksum files; no overwrite of v0.1.0.

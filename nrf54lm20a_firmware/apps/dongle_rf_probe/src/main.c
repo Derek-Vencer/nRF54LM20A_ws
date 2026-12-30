@@ -9,7 +9,9 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/usb/usbd.h>
 #include <zephyr/usb/class/usbd_hid.h>
+#if defined(CONFIG_ESB)
 #include <esb.h>
+#endif
 #include "rf_frame.h"
 #include "rf_status.h"
 #define WINDOW_MS 30000
@@ -17,7 +19,7 @@
 USBD_DEVICE_DEFINE(dongle, DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)), 0x195d, 0x9001);
 USBD_DESC_LANG_DEFINE(lang);
 USBD_DESC_MANUFACTURER_DEFINE(mfr, "nRF54LM20A");
-USBD_DESC_PRODUCT_DEFINE(product, "nRF54LM20A RF Dongle v0.1.0");
+USBD_DESC_PRODUCT_DEFINE(product, "nRF54LM20A RF Dongle v0.1.1");
 USBD_CONFIGURATION_DEFINE(fs, 0, 50, NULL);
 static const struct device *const hid = DEVICE_DT_GET_ONE(zephyr_hid_device);
 static const uint8_t desc[] = {
@@ -26,18 +28,20 @@ static const uint8_t desc[] = {
     0x09,0x72,0x81,0x02,0x09,0x73,0x91,0x02,0xc0
 };
 UDC_STATIC_BUF_DEFINE(tx, RF_STATUS_SIZE);
-static atomic_t ready, epoch, busy, fault;
+static atomic_t ready, epoch, busy, fault, enabled, configuration;
 static struct k_spinlock lock;
 static int queued = -1;
 static atomic_val_t queued_epoch;
 static bool active;
 static int64_t deadline;
 static struct rf_status status = {.channel=RF_STATUS_CH_UNKNOWN,.rx_age_ms=RF_STATUS_AGE_UNKNOWN};
+#if defined(CONFIG_ESB)
 static struct nrf54lm20a_rf_tracker tracker;
+#endif
 
 static void iface(const struct device *d, bool on) {
     ARG_UNUSED(d);
-    atomic_set(&ready,on); atomic_inc(&epoch);
+    atomic_set(&ready,on); atomic_inc(&epoch); printk("[USB] HID ready=%d\n",on);
 }
 static void done(const struct device *d, const uint8_t *const p) {
     ARG_UNUSED(d);
@@ -70,32 +74,55 @@ static const struct hid_device_ops ops={.iface_ready=iface,.get_report=get_repor
 static void usb_msg(struct usbd_context *const ctx,const struct usbd_msg *const msg) {
     int rc=0;
     switch(msg->type){
-    case USBD_MSG_VBUS_READY: atomic_inc(&epoch);rc=usbd_enable(ctx);break;
-    case USBD_MSG_VBUS_REMOVED: atomic_clear(&ready);atomic_inc(&epoch);rc=usbd_disable(ctx);break;
-    case USBD_MSG_CONFIGURATION: case USBD_MSG_RESET: case USBD_MSG_SUSPEND:
-    case USBD_MSG_RESUME: atomic_inc(&epoch);break;
+    case USBD_MSG_VBUS_READY:
+        atomic_inc(&epoch);printk("[USB] VBUS_READY\n");
+        if(!atomic_get(&fault)&&!atomic_get(&enabled)){
+            rc=usbd_enable(ctx);
+            if(!rc||rc==-EALREADY){atomic_set(&enabled,1);rc=0;printk("[USB] enabled; awaiting host reset\n");}
+        }
+        break;
+    case USBD_MSG_VBUS_REMOVED:
+        atomic_clear(&ready);atomic_clear(&configuration);atomic_inc(&epoch);
+        printk("[USB] VBUS_REMOVED\n");
+        if(atomic_cas(&enabled,1,0)){rc=usbd_disable(ctx);if(rc==-EALREADY)rc=0;}
+        break;
+    case USBD_MSG_CONFIGURATION:
+        atomic_set(&configuration,msg->status);atomic_inc(&epoch);
+        printk("[USB] CONFIGURATION=%d speed=%s\n",msg->status,usbd_bus_speed(ctx)==USBD_SPEED_HS?"HS":"FS");break;
+    case USBD_MSG_RESET:
+        atomic_clear(&configuration);atomic_inc(&epoch);printk("[USB] RESET\n");break;
+    case USBD_MSG_SUSPEND:
+    case USBD_MSG_RESUME:
+        atomic_inc(&epoch);printk("[USB] %s\n",msg->type==USBD_MSG_SUSPEND?"SUSPEND":"RESUME");break;
     case USBD_MSG_UDC_ERROR: case USBD_MSG_STACK_ERROR:
-        atomic_set(&fault,1);atomic_inc(&epoch);break;
+        atomic_set(&fault,1);atomic_inc(&epoch);
+        printk("[USB] ERROR type=%d status=%d\n",(int)msg->type,msg->status);break;
     default:break;
     }
-    if(rc){atomic_set(&fault,1);atomic_inc(&epoch);printk("[USB] rc=%d\n",rc);}
+    if(rc){atomic_set(&fault,1);atomic_inc(&epoch);printk("[USB] VBUS operation rc=%d\n",rc);}
 }
+#define CHECK_STEP(expr) do { int result=(expr); printk("[USB] " #expr " => %d\n",result); if(result)return result; } while(0)
 static int usb_start(void) {
-    if(!device_is_ready(hid))return -ENODEV;
-    int rc=hid_device_register(hid,desc,sizeof(desc),&ops);
-    if(!rc)rc=usbd_add_descriptor(&dongle,&lang);
-    if(!rc)rc=usbd_add_descriptor(&dongle,&mfr);
-    if(!rc)rc=usbd_add_descriptor(&dongle,&product);
-    if(!rc)rc=usbd_add_configuration(&dongle,USBD_SPEED_FS,&fs);
-    if(!rc)rc=usbd_register_class(&dongle,"hid_0",USBD_SPEED_FS,1);
-    if(rc)return rc;
+    const struct device *udc=DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0));
+    printk("[USB] UDC ready=%d HID ready=%d\n",device_is_ready(udc),device_is_ready(hid));
+    if(!device_is_ready(udc)||!device_is_ready(hid))return -ENODEV;
+    CHECK_STEP(hid_device_register(hid,desc,sizeof(desc),&ops));
+    CHECK_STEP(usbd_add_descriptor(&dongle,&lang));
+    CHECK_STEP(usbd_add_descriptor(&dongle,&mfr));
+    CHECK_STEP(usbd_add_descriptor(&dongle,&product));
+    CHECK_STEP(usbd_device_set_code_triple(&dongle,USBD_SPEED_FS,0,0,0));
+    CHECK_STEP(usbd_device_set_bcd_device(&dongle,0x0101));
+    CHECK_STEP(usbd_add_configuration(&dongle,USBD_SPEED_FS,&fs));
+    CHECK_STEP(usbd_register_class(&dongle,"hid_0",USBD_SPEED_FS,1));
     usbd_self_powered(&dongle,false);
-    rc=usbd_msg_register_cb(&dongle,usb_msg);
-    if(!rc)rc=usbd_init(&dongle);
-    if(rc)return rc;
-    /* VBUS detection is mandatory for this bus-powered probe. */
-    return usbd_can_detect_vbus(&dongle)?0:-ENOTSUP;
+    CHECK_STEP(usbd_msg_register_cb(&dongle,usb_msg));
+    CHECK_STEP(usbd_init(&dongle));
+    printk("[USB] detect_vbus=%d\n",usbd_can_detect_vbus(&dongle));
+    if(!usbd_can_detect_vbus(&dongle))return -ENOTSUP;
+    printk("[USB] init complete; waiting for VBUS_READY (may already be queued)\n");
+    return 0;
 }
+#if defined(CONFIG_ESB)
 static void event(const struct esb_evt *e){ARG_UNUSED(e);}
 static void stop(void) {
     if(active){(void)esb_stop_rx();esb_disable();active=false;
@@ -144,14 +171,19 @@ static void receive(void) {
         
     }
 }
+#else
+static void stop(void){}
+static int start(void){return -ENOTSUP;}
+static void receive(void){}
+#endif
 static bool online(void){
-    return atomic_get(&ready)&&!atomic_get(&fault)&&!usbd_is_suspended(&dongle);
+    return atomic_get(&enabled)&&atomic_get(&configuration)&&atomic_get(&ready)&&!atomic_get(&fault)&&!usbd_is_suspended(&dongle);
 }
 int main(void) {
-    printk("[DONGLE] v0.1.0 195D:9001 vendor diagnostic only\n");
-    int rc=nrf54lm20a_rf_selftest();if(rc)return rc;
+    printk("[DONGLE] v0.1.1 195D:9001 vendor diagnostic only; RF enabled=%d\n",IS_ENABLED(CONFIG_ESB));
+    int rc=nrf54lm20a_rf_selftest();printk("[RF_FRAME_SELFTEST] rc=%d\n",rc);if(rc)return rc;
     rc=usb_start();if(rc){printk("[USB] init rc=%d\n",rc);return rc;}
-    atomic_val_t seen=atomic_get(&epoch);
+    atomic_val_t seen=atomic_get(&epoch); int64_t next_log=k_uptime_get()+3000;
     for(;;){
         atomic_val_t now=atomic_get(&epoch);
         if(now!=seen||!online()||(active&&k_uptime_get()>=deadline)){stop();seen=now;}
@@ -171,6 +203,7 @@ int main(void) {
                 if(hid_device_submit_report(hid,32,tx))atomic_clear(&busy);
             }
         }
+        if(k_uptime_get()>=next_log){printk("[USB] state enabled=%d configured=%d hid=%d fault=%d\n",(int)atomic_get(&enabled),(int)atomic_get(&configuration),(int)atomic_get(&ready),(int)atomic_get(&fault));next_log=k_uptime_get()+3000;}
         k_sleep(K_MSEC(1));
     }
 }
