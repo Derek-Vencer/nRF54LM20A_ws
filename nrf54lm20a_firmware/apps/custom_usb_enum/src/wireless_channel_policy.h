@@ -97,6 +97,18 @@ static inline bool wl_ch_led_on(const struct wl_ch_policy *p,uint32_t now)
     uint32_t half=p->indicator==WL_CH_PAIR_FLASH?WL_CH_PAIR_HALF_MS:WL_CH_SWITCH_HALF_MS;
     return age<limit && (age/half)%2u==0;
 }
+/* Restore the saved bonded BT slot, or the first retained bond. Blank or
+ * invalid records default to BT1; never start open advertising on restore. */
+static inline uint8_t wl_ch_restore(uint8_t saved,const unsigned int live[WL_CH_RF])
+{
+    if(saved<WL_CH_RF&&live[saved]==1u)return saved;
+    for(uint8_t i=0;i<WL_CH_RF;++i)if(live[i]==1u)return i;
+    return 0;
+}
+/* 1, 2, 4, 8, 16, 30 seconds; saturating even on persistent stale host keys. */
+static inline uint32_t wl_ch_retry_ms(unsigned int failures)
+{ return failures>=5u?30000u:1000u<<failures; }
+
 /* Compare the live per-identity bond counts after scoped reset or pairing.
  * Each BT channel permits one peer, RF and default identity are excluded. */
 static inline bool wl_ch_bond_scope_matches(const unsigned int before[WL_CH_RF],
