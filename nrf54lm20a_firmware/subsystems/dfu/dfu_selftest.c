@@ -167,6 +167,20 @@ int nrf54lm20a_dfu_selftest(void)
     CHECK(nrf54lm20a_dfu_trial_decide(&img, &img, true, false, true, true, NRF54LM20A_DFU_HEALTH_PASS) == NRF54LM20A_DFU_HOLD);
     CHECK(nrf54lm20a_dfu_trial_decide(&img, &img, true, true, false, true, NRF54LM20A_DFU_HEALTH_FAIL) == NRF54LM20A_DFU_HOLD);
     CHECK(nrf54lm20a_dfu_trial_decide(&img, &img, true, true, true, false, NRF54LM20A_DFU_HEALTH_PASS) == NRF54LM20A_DFU_HOLD);
+    /* Waiting on an authenticated BLE image does not authorize flash writes.
+     * Power failure before verified still aborts; actual link loss and
+     * timeout discard the staged transaction, not MCUboot metadata. */
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_RECEIVING,true,true,true,false,false)==NRF54LM20A_DFU_ABORT_POWER);
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_VERIFYING,true,true,true,false,false)==NRF54LM20A_DFU_ABORT_POWER);
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_VERIFIED,true,true,true,false,false)==NRF54LM20A_DFU_KEEP);
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_VERIFIED,true,true,false,true,false)==NRF54LM20A_DFU_ABORT_LINK);
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_VERIFIED,true,true,true,false,true)==NRF54LM20A_DFU_ABORT_DEADLINE);
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_VERIFIED,true,false,false,true,false)==NRF54LM20A_DFU_ABORT_LINK);
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_IDLE,true,true,true,false,false)==NRF54LM20A_DFU_ABORT_POWER);
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_IDLE,false,true,false,false,true)==NRF54LM20A_DFU_KEEP);
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_REBOOT_READY,true,true,false,false,true)==NRF54LM20A_DFU_KEEP);
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_MARKING,true,true,false,false,true)==NRF54LM20A_DFU_KEEP);
+    CHECK(nrf54lm20a_dfu_wait_reason(NRF54LM20A_DFU_ABORT_REQUIRED,true,true,false,false,true)==NRF54LM20A_DFU_ABORT_LINK);
     /* Independent bidirectional lab fixture; retain original upgrade-only tests. */
     CHECK(nrf54lm20a_dfu_init(&d, cfg) == 0);
     struct nrf54lm20a_dfu_image older = img;
