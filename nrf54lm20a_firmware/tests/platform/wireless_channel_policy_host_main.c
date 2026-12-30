@@ -58,6 +58,31 @@ int main(void)
     assert(!wl_ch_bond_scope_matches(before,wrong_pair,1,true));
     assert(!wl_ch_bond_scope_matches(before,duplicate,1,true));
     assert(!wl_ch_bond_scope_matches(before,paired,WL_CH_RF,true));
+    const unsigned int no_bonds[WL_CH_RF]={0,0,0,0};
+    const unsigned int same_host_slots[WL_CH_RF]={1,1,0,0};
+    const unsigned int bt2_only[WL_CH_RF]={0,1,0,0};
+    assert(wl_ch_restore(1,same_host_slots)==1);
+    assert(wl_ch_restore(0,same_host_slots)==0);
+    assert(wl_ch_restore(0,bt2_only)==1);
+    assert(wl_ch_restore(255,bt2_only)==1);
+    assert(wl_ch_restore(255,no_bonds)==0);
+    assert(wl_ch_restore(3,no_bonds)==0);
+    for(unsigned mask=0;mask<16u;++mask){
+        unsigned int slots[WL_CH_RF];
+        uint8_t first=0;bool found=false;
+        for(unsigned i=0;i<WL_CH_RF;++i){
+            slots[i]=(mask>>i)&1u;
+            if(slots[i]&&!found){first=(uint8_t)i;found=true;}
+        }
+        for(unsigned saved=0;saved<256u;++saved){
+            uint8_t expected=(saved<WL_CH_RF&&slots[saved])?(uint8_t)saved:first;
+            assert(wl_ch_restore((uint8_t)saved,slots)==expected);
+        }
+    }
+    const uint32_t delays[]={1000,2000,4000,8000,16000,30000,30000};
+    for(unsigned i=0;i<sizeof(delays)/sizeof(delays[0]);++i)
+        assert(wl_ch_retry_ms(i)==delays[i]);
+    assert(wl_ch_retry_ms(UINT32_MAX)==30000);
     puts("[WIRELESS_CHANNEL_POLICY_SELFTEST] PASS USB gate, physical remap, 5s hold, 50ms blink, 3 flashes, RF reserve, completion, timeout, wrap, scoped bond counts");
     return 0;
 }
