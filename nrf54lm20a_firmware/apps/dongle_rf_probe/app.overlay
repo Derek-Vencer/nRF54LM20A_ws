@@ -1,0 +1,14 @@
+&vregusb { status = "okay"; };
+zephyr_udc0: &usbhs { status = "okay"; };
+&radio { status = "okay"; };
+/ {
+    hid_dev_0: hid_dev_0 {
+        compatible = "zephyr,hid-device";
+        label = "nRF54LM20A RF Dongle Diagnostics";
+        protocol-code = "none";
+        in-report-size = <32>;
+        out-report-size = <32>;
+        in-polling-period-us = <1000>;
+        out-polling-period-us = <1000>;
+    };
+};

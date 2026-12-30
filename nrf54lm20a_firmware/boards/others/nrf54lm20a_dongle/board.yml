@@ -1,0 +1,6 @@
+board:
+  name: nrf54lm20a_dongle
+  full_name: nRF54LM20A RF dongle (provisional compile-only BSP)
+  vendor: others
+  socs:
+    - name: nrf54lm20a
