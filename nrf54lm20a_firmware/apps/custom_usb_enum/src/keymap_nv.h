@@ -9,6 +9,8 @@ void km_nv_init(struct km_state *k);
 void km_nv_changed(void);
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
 void km_nv_wireless_defaults(struct km_state *k,const km_layers defaults[KM_PROFILES]);
+int km_nv_bt_slot_read(uint8_t *slot);
+int km_nv_bt_slot_write(uint8_t slot);
 #endif
 int km_nv_nkro_load(const struct km_state *k,bool *enabled);
 int km_nv_nkro_save(struct km_state *k,bool enabled);
