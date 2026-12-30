@@ -19,6 +19,6 @@ bool wireless_ble_ready(void);
 bool wireless_ble_dfu_link(uint32_t epoch,uint8_t slot);
 uint32_t wireless_ble_epoch(void);
 uint8_t wireless_ble_leds(void);
-int wireless_ble_pair_success(void); /* -1 or zero-based channel */
+int wireless_ble_pair_success(void); /* -1 pending, -2 failure, or zero-based channel */
 int wireless_ble_send(const uint8_t *canonical,unsigned int len);
 #endif
