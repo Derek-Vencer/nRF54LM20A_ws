@@ -116,6 +116,18 @@ static inline uint32_t wl_ch_retry_ms(unsigned int failures)
 static inline bool wl_ch_pair_establish_retry(bool ambiguous,bool establish_failed,
                                              unsigned int retries)
 { return ambiguous&&establish_failed&&retries<WL_CH_PAIR_ESTABLISH_RETRIES; }
+/* Non-blocking handoff and bounded filtered advertising refresh. Unsigned
+ * subtraction handles the 32-bit monotonic millisecond wrap. */
+#define WL_CH_HANDOFF_MS 200u
+#define WL_CH_ADV_REFRESH_MAX 2u
+static inline bool wl_ch_handoff_ready(bool transition,uint32_t ended,uint32_t now)
+{ return !transition&&(uint32_t)(now-ended)>=WL_CH_HANDOFF_MS; }
+static inline bool wl_ch_adv_refresh_due(bool active,bool advertising,bool pairing,
+    bool dfu,unsigned int refreshes,uint32_t started,uint32_t now)
+{
+    return active&&advertising&&!pairing&&!dfu&&refreshes<WL_CH_ADV_REFRESH_MAX&&
+           (uint32_t)(now-started)>=(8000u<<refreshes);
+}
 /* ATT notification contains opcode and 16-bit attribute handle. */
 static inline bool wl_ch_hid_fits(unsigned int mtu,unsigned int payload,bool subscribed)
 { return subscribed&&mtu>=3u&&payload<=mtu-3u; }
