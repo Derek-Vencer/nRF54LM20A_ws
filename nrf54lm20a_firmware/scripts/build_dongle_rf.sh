@@ -24,6 +24,7 @@ if [[ "$role" == systick ]]; then
         echo "ERROR: GRTC or ESB still enabled; refusing export"; exit 1
     fi
     grep -qx "CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC=128000000" "$out/zephyr/.config" || { echo "ERROR: diagnostic SysTick clock must be 128 MHz; refusing export"; exit 1; }
+    grep -qx "CONFIG_TICKLESS_KERNEL=y" "$out/zephyr/.config" || { echo "ERROR: diagnostic SysTick requires tickless kernel; refusing export"; exit 1; }
     grep -qx "CONFIG_SYSTEM_TIMER_LPM_COMPANION_NONE=y" "$out/zephyr/.config" || { echo "ERROR: diagnostic SysTick must not require low-power companion; refusing export"; exit 1; }
     grep -E '^CONFIG_(CORTEX_M_SYSTICK|SYS_CLOCK_HW_CYCLES_PER_SEC|SYS_CLOCK_TICKS_PER_SEC|SYSTEM_TIMER_LPM_COMPANION_NONE)=' "$out/zephyr/.config"
 else

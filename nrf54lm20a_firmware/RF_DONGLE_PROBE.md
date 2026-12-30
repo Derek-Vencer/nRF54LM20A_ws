@@ -52,3 +52,5 @@ This does not fix GRTC hardware and is not a replacement for final GRTC/RF valid
 Build fix: v0.1.3 initial build failed in sys/clock.h because SYS_CLOCK_HW_CYCLES_PER_SEC was empty after selecting SysTick. Set 128000000 explicitly, consistent with the observed compiler define NRF_CONFIG_CPU_FREQ_MHZ=128 and board HFPLL. Export checks actual Kconfig. Physical timing remains unverified.
 
 Second build fix: 128 MHz compilation passed, but the linker reported undefined z_sys_clock_lpm_enter in cortex_m_systick.c. Set Zephyr 4.4 SYSTEM_TIMER_LPM_COMPANION_NONE=y and PM=n for this System ON USB diagnostic; do not implement fake low-power hooks. Check effective config before export. Production low-power behavior is not validated.
+
+Third build fix: local SDK Kconfig shows CORTEX_M_SYSTICK selects SYSTEM_TIMER_HAS_LPM_COMPANION_SUPPORT, yet generated configuration omitted support and companion selection. Re-enable tickless kernel, retain PM disabled and NONE selection. Add CMake configure-time assertions for effective Kconfig, before C compilation. This is a candidate dependency fix, not yet proven in NCS v3.4.3.
