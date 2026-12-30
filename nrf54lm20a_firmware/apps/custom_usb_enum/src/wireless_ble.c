@@ -665,6 +665,8 @@ int wireless_ble_factory_reset(void)
     for(uint8_t id=1;id<=BT_CHANNELS;++id){
         int err=bt_unpair(id,NULL);
         if(err&&!rc)rc=err;
+        err=km_nv_bt_host_clear(id);
+        if(err&&!rc)rc=err;
     }
     unsigned int counts[BT_CHANNELS];
     int live=channel_bond_snapshot(counts),saved=bt_settings_shared_count_bonds();
@@ -684,6 +686,82 @@ int wireless_ble_bond_status(uint8_t out[32])
     for(unsigned int i=0;i<BT_CHANNELS;++i)out[4+i]=(uint8_t)counts[i];
     out[8]=(uint8_t)atomic_get(&selected_id);
     sys_put_le32((uint32_t)live,out+12);sys_put_le32((uint32_t)saved,out+16);
+    return 1;
+}
+/* BTH1: flags paired/connected/manual/name; high bit denotes errno.
+ * Address is the bonded peer identity, not our local controller address. */
+struct host_bond { unsigned int count; bt_addr_le_t addr; };
+static void host_bond_entry(const struct bt_bond_info *info,void *ctx)
+{
+    struct host_bond *b=ctx;
+    ++b->count;b->addr=info->addr;
+}
+static int host_error(uint8_t out[32],int rc)
+{
+    out[5]=0x80u;sys_put_le32((uint32_t)rc,out+8);return 1;
+}
+static bool host_name_valid(const uint8_t *p,uint8_t n)
+{
+    if(!n||n>18u)return false;
+    /* Accept UTF-8 scalar values, reject ASCII controls and malformed UTF-8. */
+    for(unsigned int i=0;i<n;){
+        unsigned int c=p[i++],v,extra,min;
+        if(c<0x80u){if(c<0x20u||c==0x7fu)return false;continue;}
+        if(c>=0xc2u&&c<=0xdfu){v=c&31u;extra=1;min=0x80u;}
+        else if(c>=0xe0u&&c<=0xefu){v=c&15u;extra=2;min=0x800u;}
+        else if(c>=0xf0u&&c<=0xf4u){v=c&7u;extra=3;min=0x10000u;}
+        else return false;
+        if(i+extra>n)return false;
+        while(extra--){c=p[i++];if((c&0xc0u)!=0x80u)return false;v=(v<<6)|(c&63u);}
+        if(v<min||v>0x10ffffu||(v>=0xd800u&&v<=0xdfffu))return false;
+    }
+    return true;
+}
+int wireless_ble_host_api(const uint8_t *q,size_t len,uint8_t out[32],bool ble)
+{
+    memset(out,0,32);memcpy(out,"BTH\x01",4);
+    if(len<3u)return host_error(out,-EINVAL);
+    uint8_t slot=q[2];out[4]=slot;
+    if(slot<1u||slot>BT_CHANNELS)return host_error(out,-EINVAL);
+    if(!initialized||!bt_settings_shared_healthy())return host_error(out,-EIO);
+    if(ble&&!wireless_ble_ready())return host_error(out,-EACCES);
+    struct host_bond b={0};bt_foreach_bond(slot,host_bond_entry,&b);
+    if(b.count>1u)return host_error(out,-EIO);
+    if(!b.count)return q[1]==5u?1:host_error(out,-ENOENT);
+    bt_addr_le_t ids[BT_CHANNELS+1u];size_t count=ARRAY_SIZE(ids);
+    bt_id_get(ids,&count);
+    if(count<=slot)return host_error(out,-EIO);
+    out[5]=1u;
+    if(wireless_ble_ready()&&(uint8_t)atomic_get(&selected_id)==slot)out[5]|=2u;
+    out[6]=b.addr.type;memcpy(out+8,b.addr.a.val,6);
+    uint8_t record[KM_BT_HOST_BYTES]={0};
+    int rc=km_nv_bt_host_read(slot,record);
+    if(rc&&rc!=-ENOENT)return host_error(out,rc);
+    bool valid=!rc&&record[0]==1u&&record[1]<=1u&&record[2]==b.addr.type&&
+        !memcmp(record+3,b.addr.a.val,6)&&record[9]==ids[slot].type&&
+        !memcmp(record+10,ids[slot].a.val,6)&&host_name_valid(record+17,record[16]);
+    if(q[1]==6u){
+        if(len<30u||q[3]>2u||q[4]!=b.addr.type||memcmp(q+5,b.addr.a.val,6))
+            return host_error(out,-EINVAL);
+        if(dfu_usb_locked()||dfu_ble_trial_slot())return host_error(out,-EBUSY);
+        if(q[3]==0u&&(!ble||!(out[5]&2u)))return host_error(out,-EACCES);
+        if(q[3]==2u){
+            if(q[11])return host_error(out,-EINVAL);
+            rc=km_nv_bt_host_clear(slot);valid=false;
+        }else if(q[3]==0u&&valid&&record[1]==1u){
+            /* Automatic synchronization never overwrites a manual alias. */
+            rc=0;
+        }else{
+            if(!host_name_valid(q+12,q[11]))return host_error(out,-EINVAL);
+            memset(record,0,sizeof(record));record[0]=1u;record[1]=q[3];
+            record[2]=b.addr.type;memcpy(record+3,b.addr.a.val,6);
+            record[9]=ids[slot].type;memcpy(record+10,ids[slot].a.val,6);
+            record[16]=q[11];memcpy(record+17,q+12,q[11]);
+            rc=km_nv_bt_host_write(slot,record);valid=!rc;
+        }
+        if(rc)return host_error(out,rc);
+    }
+    if(valid){out[5]|=8u;if(record[1])out[5]|=4u;out[7]=record[16];memcpy(out+14,record+17,out[7]);}
     return 1;
 }
 void wireless_ble_enable(bool on)
@@ -781,6 +859,10 @@ void wireless_ble_service(void)
                 unsigned int old=expected_channel_bonds[id-1u];
                 expected_bonds=saved-(int)old;
                 printk("[BT] RESET BT%u saved=%d selected=%u expect=%d\n",(unsigned)id,saved,old,expected_bonds);
+                /* Failure to erase optional metadata must not prevent pairing.
+                 * It is also bound to the old local identity, so cannot be reused. */
+                int meta_rc=km_nv_bt_host_clear(id);
+                if(meta_rc)printk("[BT] HOST_CLEAR BT%u rc=%d\n",id,meta_rc);
                 int next=bt_id_reset(id,NULL,NULL);
                 rc=next==id?0:next<0?next:-EIO;
             }
