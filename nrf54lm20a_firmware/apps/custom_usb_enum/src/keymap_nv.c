@@ -579,6 +579,37 @@ int km_nv_bt_slot_write(uint8_t slot)
     if(rc&&rc!=(ssize_t)sizeof(record))return -EIO;
     return km_nv_bt_slot_read(&check)||check!=slot?-EIO:0;
 }
+/* Optional host display metadata, separate from Zephyr bond keys. */
+#define WL_BT_HOST_ID UINT32_C(0x574c4801)
+int km_nv_bt_host_read(uint8_t slot,uint8_t data[KM_BT_HOST_BYTES])
+{
+    if(!store.ready||slot<1u||slot>4u||!data)return -EIO;
+    uint32_t id=WL_BT_HOST_ID+slot-1u;
+    ssize_t n=zms_get_data_length(&fs,id);
+    if(n<0)return (int)n;
+    if(n!=KM_BT_HOST_BYTES||zms_read(&fs,id,data,KM_BT_HOST_BYTES)!=n)return -EIO;
+    return 0;
+}
+int km_nv_bt_host_write(uint8_t slot,const uint8_t data[KM_BT_HOST_BYTES])
+{
+    if(!store.ready||store.blocked||slot<1u||slot>4u||!data)return -EIO;
+#if NRF54LM20A_USB_DFU
+    if(dfu_usb_locked())return -EBUSY;
+#endif
+    uint8_t check[KM_BT_HOST_BYTES];
+    int rc=km_nv_bt_host_read(slot,check);
+    if(!rc&&!memcmp(check,data,sizeof(check)))return 0;
+    ssize_t n=zms_write(&fs,WL_BT_HOST_ID+slot-1u,data,KM_BT_HOST_BYTES);
+    if(n<0)return (int)n;
+    if(n&&n!=KM_BT_HOST_BYTES)return -EIO;
+    return km_nv_bt_host_read(slot,check)||memcmp(check,data,sizeof(check))?-EIO:0;
+}
+int km_nv_bt_host_clear(uint8_t slot)
+{
+    uint8_t blank[KM_BT_HOST_BYTES]={0},check[KM_BT_HOST_BYTES];
+    if(km_nv_bt_host_read(slot,check)==-ENOENT)return 0;
+    return km_nv_bt_host_write(slot,blank);
+}
 /* Only the Bluetooth settings backend accesses this unique record ID.
  * Its mutex protects the compound read/modify/write; ZMS serializes individual
  * operations across the different application record IDs. Mount once only. */
