@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <zephyr/sys/printk.h>
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
@@ -56,6 +57,9 @@ static int64_t retry_at;
 static uint8_t resume_channel;
 static unsigned int retry_failures;
 static atomic_t link_failed,link_secure_event,pair_abort;
+static atomic_t pair_uncertain,pair_uncertain_since,pair_establish_retries;
+static atomic_t mtu_requested,mtu_inflight;
+static int64_t mtu_retry_at;
 static bool pair_failed_notice;
 static void retry_schedule(void)
 {
@@ -75,8 +79,23 @@ static void remember_channel(uint8_t channel)
  * open advertising to a Windows host with stale keys. Never unpair here. */
 static void connection_security_failed(void)
 {
+    atomic_clear(&pair_uncertain);
     atomic_set(&link_failed,1);
     if(atomic_cas(&pairing,1,0))atomic_set(&pair_abort,1);
+}
+/* UNSPECIFIED can be emitted just before HCI reports a failed radio link.
+ * Wait briefly for its actual disconnect reason; all definite errors abort. */
+static void security_error(struct bt_conn *c,enum bt_security_err err)
+{
+    if(err==BT_SECURITY_ERR_UNSPECIFIED&&atomic_get(&pairing)){
+        if(!atomic_get(&pair_uncertain)){
+            atomic_set(&pair_uncertain_since,(atomic_val_t)k_uptime_get_32());
+            atomic_set(&pair_uncertain,1);
+        }
+        return;
+    }
+    connection_security_failed();
+    (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 }
 
 static struct bt_conn *peer_get(void)
@@ -85,11 +104,44 @@ static struct bt_conn *peer_get(void)
     struct bt_conn *c=peer?bt_conn_ref(peer):NULL;
     k_spin_unlock(&lock,k);return c;
 }
+static bool current_peer(struct bt_conn *c)
+{
+    k_spinlock_key_t k=k_spin_lock(&lock);
+    bool current=peer==c;
+    k_spin_unlock(&lock,k);return current;
+}
 static bool selected_peer(struct bt_conn *c)
 {
     struct bt_conn_info info;
     return atomic_get(&enabled)&&!bt_conn_get_info(c,&info)&&
            info.id==(uint8_t)atomic_get(&selected_id)&&info.id!=0u;
+}
+static void mtu_exchanged(struct bt_conn *c,uint8_t err,struct bt_gatt_exchange_params *params)
+{
+    ARG_UNUSED(params);
+    printk("[BT_MTU] exchange err=%u mtu=%u\n",(unsigned)err,(unsigned)bt_gatt_get_mtu(c));
+    atomic_clear(&mtu_inflight);
+}
+static struct bt_gatt_exchange_params mtu_exchange={.func=mtu_exchanged};
+static void hid_mtu_service(struct bt_conn *c)
+{
+    if(bt_gatt_get_mtu(c)>=KM_KBD_REPORT_SIZE+2u||atomic_get(&mtu_requested)||
+       k_uptime_get()<mtu_retry_at||!atomic_cas(&mtu_inflight,0,1))return;
+    atomic_set(&mtu_requested,1);
+    int rc=bt_gatt_exchange_mtu(c,&mtu_exchange);
+    printk("[BT_MTU] request rc=%d mtu=%u\n",rc,(unsigned)bt_gatt_get_mtu(c));
+    if(rc){
+        atomic_clear(&mtu_inflight);
+        if(rc==-ENOMEM||rc==-EBUSY){atomic_clear(&mtu_requested);mtu_retry_at=k_uptime_get()+1000;}
+    }
+}
+/* These are the same NCS HIDS value attributes used by the send functions.
+ * Query actual per-connection CCC state, including settings-restored CCCs. */
+static bool hid_subscribed(struct bt_conn *c,bool boot_mode,unsigned int index)
+{
+    uint8_t attr=boot_mode?wl_hids.boot_kb_inp_rep.att_ind:
+        wl_hids.inp_rep_group.reports[index].att_ind;
+    return bt_gatt_is_subscribed(c,&wl_hids.gp.svc.attrs[attr],BT_GATT_CCC_NOTIFY);
 }
 /* Encrypted configuration service, fixed 18-byte request fragments and
  * 20-byte readback. Works with default ATT MTU=23; no long-write assumption.
@@ -315,6 +367,7 @@ void wireless_ble_config_service(void)
     if(!wireless_ble_ready())return;
     struct bt_conn *c=peer_get();
     if(!c)return;
+    hid_mtu_service(c);
     if(level>=0&&bt_gatt_is_subscribed(c,&wl_bas.attrs[2],BT_GATT_CCC_NOTIFY)){
         if(sent!=level){
             uint8_t v=(uint8_t)level;
@@ -344,7 +397,7 @@ void wireless_ble_config_service(void)
     bt_conn_unref(c);
 }
 static void notify_changed(enum bt_hids_notify_evt evt)
-{ ARG_UNUSED(evt);atomic_inc(&link_epoch); }
+{ printk("[BT_HID] CCC event=%u\n",(unsigned)evt);atomic_inc(&link_epoch); }
 static void output_changed(struct bt_hids_rep *rep,struct bt_conn *c,bool write)
 {
     if(write&&selected_peer(c)&&rep&&rep->data&&rep->size==1u)
@@ -394,6 +447,8 @@ static void connected(struct bt_conn *c,uint8_t err)
     }
     atomic_clear(&secured);atomic_clear(&suspended);
     atomic_clear(&boot);atomic_clear(&leds);
+    atomic_clear(&mtu_requested);
+    atomic_clear(&pair_uncertain);
     k_spinlock_key_t k=k_spin_lock(&lock);
     peer=bt_conn_ref(c);atomic_inc(&link_epoch);
     k_spin_unlock(&lock,k);
@@ -410,10 +465,21 @@ static void disconnected(struct bt_conn *c,uint8_t reason)
     printk("[BT] DISCONNECT reason=0x%02x\n",(unsigned)reason);
     struct bt_conn *old=NULL;
     k_spinlock_key_t k=k_spin_lock(&lock);
-    if(peer==c){old=peer;peer=NULL;atomic_clear(&secured);
+    if(peer==c){
+        if(atomic_set(&pair_uncertain,0)&&atomic_get(&pairing)){
+            if(wl_ch_pair_establish_retry(true,reason==BT_HCI_ERR_CONN_FAIL_TO_ESTAB,
+                (unsigned int)atomic_get(&pair_establish_retries))){
+                atomic_inc(&pair_establish_retries);atomic_set(&link_failed,1);
+            }else connection_security_failed();
+        }
+        old=peer;peer=NULL;atomic_clear(&secured);
         atomic_clear(&leds);atomic_inc(&link_epoch);}
     k_spin_unlock(&lock,k);
-    if(old){(void)bt_hids_disconnected(&wl_hids,c);bt_conn_unref(old);}
+    if(old){
+        if(reason==BT_HCI_ERR_CONN_FAIL_TO_ESTAB&&atomic_get(&pairing))
+            printk("[BT] PAIR_LINK_RETRY count=%u\n",(unsigned)atomic_get(&pair_establish_retries));
+        (void)bt_hids_disconnected(&wl_hids,c);bt_conn_unref(old);
+    }
 }
 static void cfg_param_updated(struct bt_conn *c,uint16_t interval,uint16_t latency,uint16_t timeout)
 {
@@ -422,13 +488,12 @@ static void cfg_param_updated(struct bt_conn *c,uint16_t interval,uint16_t laten
 }
 static void security_changed(struct bt_conn *c,bt_security_t level,enum bt_security_err err)
 {
-    if(!selected_peer(c))return;
+    if(!selected_peer(c)||!current_peer(c))return;
     atomic_set(&secured,!err&&level>=BT_SECURITY_L2);atomic_inc(&link_epoch);
     printk("[BT] SECURITY BT%d level=%u err=%d\n",(int)atomic_get(&selected_id),(unsigned)level,(int)err);
     if(err||level<BT_SECURITY_L2){
-        connection_security_failed();
-        (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
-    }else atomic_set(&link_secure_event,1);
+        security_error(c,err);
+    }else {atomic_clear(&pair_uncertain);atomic_set(&link_secure_event,1);}
 }
 BT_CONN_CB_DEFINE(wl_callbacks)={
     .connected=connected,.disconnected=disconnected,.security_changed=security_changed,.le_param_updated=cfg_param_updated
@@ -450,8 +515,9 @@ static void pairing_complete(struct bt_conn *c,bool bonded)
 static void pairing_failed(struct bt_conn *c,enum bt_security_err reason)
 {
     printk("[BT] PAIR_FAIL rc=%d\n",(int)reason);
-    if(selected_peer(c))connection_security_failed();
-    (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+    if(!current_peer(c))return;
+    if(selected_peer(c))security_error(c,reason);
+    else (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 }
 static struct bt_conn_auth_info_cb pairing_cb={
     .pairing_complete=pairing_complete,.pairing_failed=pairing_failed
@@ -593,6 +659,7 @@ int wireless_ble_factory_reset(void)
     atomic_clear(&secured);atomic_inc(&link_epoch);
     atomic_set(&selected_id,0);requested_channel=0;resume_channel=0;
     atomic_clear(&pair_abort);atomic_clear(&link_failed);atomic_clear(&link_secure_event);
+    atomic_clear(&pair_uncertain);atomic_clear(&pair_establish_retries);
     pair_failed_notice=false;retry_failures=0;
     int rc=0;
     for(uint8_t id=1;id<=BT_CHANNELS;++id){
@@ -632,6 +699,7 @@ void wireless_ble_enable(bool on)
     requested_event=on?WL_CH_SELECT:WL_CH_CANCEL;
     if(on)requested_channel=dfu_ble_trial_slot()?dfu_ble_trial_slot()-1u:resume_channel;
     atomic_clear(&pair_abort);atomic_clear(&link_failed);atomic_clear(&link_secure_event);
+    atomic_clear(&pair_uncertain);atomic_clear(&pair_establish_retries);
     pair_failed_notice=false;retry_failures=0;retry_at=0;
     if(on)printk("[BT] RESUME_SLOT BT%u\n",requested_channel+1u);
     if(!on){atomic_clear(&pairing);atomic_set(&paired_channel,-1);}
@@ -651,6 +719,7 @@ void wireless_ble_request(enum wl_ch_event e,uint8_t channel)
     disconnect_requested=false;
     atomic_clear(&secured);atomic_clear(&pairing);atomic_set(&paired_channel,-1);
     atomic_clear(&pair_abort);atomic_clear(&link_failed);atomic_clear(&link_secure_event);
+    atomic_clear(&pair_uncertain);atomic_clear(&pair_establish_retries);
     pair_failed_notice=false;retry_failures=0;
     atomic_inc(&link_epoch);
 }
@@ -663,6 +732,14 @@ void wireless_ble_service(void)
         wireless_ble_enable(false);
         /* Initialization and storage health are separate. Keep radio disabled
          * while unhealthy; a verified transient replay can restore health. */
+    }
+    if(atomic_get(&pair_uncertain)&&
+       (uint32_t)(k_uptime_get_32()-(uint32_t)atomic_get(&pair_uncertain_since))>=1000u&&
+       atomic_cas(&pair_uncertain,1,0)){
+        /* No establishment-failure disconnect arrived: fail closed. */
+        connection_security_failed();
+        struct bt_conn *c=peer_get();
+        if(c){(void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);bt_conn_unref(c);}
     }
     if(atomic_cas(&pair_abort,1,0)&&awaiting_pair){
         printk("[BT] PAIR_ABORT BT%u; remove stale host entry, long press to retry\n",
@@ -775,6 +852,31 @@ bool wireless_ble_ready(void)
     return initialized&&atomic_get(&enabled)&&atomic_get(&secured)&&
            !atomic_get(&suspended)&&!pending&&!awaiting_pair;
 }
+bool wireless_ble_hid_ready(void)
+{
+    static unsigned int last=UINT_MAX;
+    unsigned int mtu=0,flags=0;
+    bool ready=false;
+    if(wireless_ble_ready()){
+        struct bt_conn *c=peer_get();
+        if(c){
+            bool boot_mode=atomic_get(&boot)!=0;
+            mtu=bt_gatt_get_mtu(c);
+            bool keyboard=hid_subscribed(c,boot_mode,0);
+            bool media=!boot_mode&&hid_subscribed(c,false,1);
+            ready=wl_ch_hid_fits(mtu,boot_mode?8u:KM_KBD_REPORT_SIZE-1u,keyboard);
+            flags=(unsigned int)keyboard|((unsigned int)media<<1)|((unsigned int)boot_mode<<2)|((unsigned int)ready<<3);
+            bt_conn_unref(c);
+        }
+    }
+    unsigned int state=(mtu<<4)|flags;
+    if(state!=last){
+        last=state;
+        printk("[BT_HID] BT%d mtu=%u keyboard_ccc=%u media_ccc=%u boot=%u ready=%u\n",
+            (int)atomic_get(&selected_id),mtu,flags&1u,(flags>>1)&1u,(flags>>2)&1u,(unsigned)ready);
+    }
+    return ready;
+}
 struct dfu_bond_match {const bt_addr_le_t *addr;bool found;};
 static void dfu_bond_check(const struct bt_bond_info *info,void *data)
 {
@@ -842,8 +944,23 @@ int wireless_ble_send(const uint8_t *canonical,unsigned int len)
         bool boot_mode=atomic_get(&boot)!=0;
         unsigned int n=km_lab_format_report(report,len,boot_mode);
         if(!n)rc=0;
-        else if(boot_mode)rc=bt_hids_boot_kb_inp_rep_send(&wl_hids,c,report,n,NULL);
-        else rc=bt_hids_inp_rep_send(&wl_hids,c,canonical[0]==1?0:1,report+1,n-1,NULL);
+        else{
+            unsigned int index=canonical[0]==1?0u:1u;
+            bool subscribed=hid_subscribed(c,boot_mode,index);
+            unsigned int mtu=bt_gatt_get_mtu(c);
+            /* Never queue unsubscribed consumer events ahead of the keyboard. */
+            if(!boot_mode&&index==1u&&!subscribed)rc=0;
+            else if(!wl_ch_hid_fits(mtu,boot_mode?8u:n-1u,subscribed))rc=-EAGAIN;
+            else if(boot_mode)rc=bt_hids_boot_kb_inp_rep_send(&wl_hids,c,report,n,NULL);
+            else rc=bt_hids_inp_rep_send(&wl_hids,c,index,report+1,n-1,NULL);
+            static int previous_rc=INT_MIN;
+            static uint32_t tx_log_epoch;
+            uint32_t epoch=(uint32_t)atomic_get(&link_epoch);
+            if(rc!=previous_rc||epoch!=tx_log_epoch){
+                previous_rc=rc;tx_log_epoch=epoch;
+                printk("[BT_HID] TX rc=%d mtu=%u report=%u\n",rc,mtu,index);
+            }
+        }
     }
     bt_conn_unref(c);return rc;
 }

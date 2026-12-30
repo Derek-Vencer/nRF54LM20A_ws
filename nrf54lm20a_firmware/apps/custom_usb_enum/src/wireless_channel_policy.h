@@ -109,6 +109,17 @@ static inline uint8_t wl_ch_restore(uint8_t saved,const unsigned int live[WL_CH_
 static inline uint32_t wl_ch_retry_ms(unsigned int failures)
 { return failures>=5u?30000u:1000u<<failures; }
 
+/* Retry only an ambiguous security failure followed by HCI connection
+ * establishment failure; actual authentication/key failures remain fatal.
+ * The original explicit pairing window and selected identity are unchanged. */
+#define WL_CH_PAIR_ESTABLISH_RETRIES 3u
+static inline bool wl_ch_pair_establish_retry(bool ambiguous,bool establish_failed,
+                                             unsigned int retries)
+{ return ambiguous&&establish_failed&&retries<WL_CH_PAIR_ESTABLISH_RETRIES; }
+/* ATT notification contains opcode and 16-bit attribute handle. */
+static inline bool wl_ch_hid_fits(unsigned int mtu,unsigned int payload,bool subscribed)
+{ return subscribed&&mtu>=3u&&payload<=mtu-3u; }
+
 /* Compare the live per-identity bond counts after scoped reset or pairing.
  * Each BT channel permits one peer, RF and default identity are excluded. */
 static inline bool wl_ch_bond_scope_matches(const unsigned int before[WL_CH_RF],

@@ -16,6 +16,8 @@ void wireless_ble_enable(bool enabled);
 void wireless_ble_request(enum wl_ch_event event,uint8_t channel);
 void wireless_ble_service(void);
 bool wireless_ble_ready(void);
+/* HID only: never gate the encrypted configuration/BAS/DFU transport. */
+bool wireless_ble_hid_ready(void);
 bool wireless_ble_dfu_link(uint32_t epoch,uint8_t slot);
 uint32_t wireless_ble_epoch(void);
 uint8_t wireless_ble_leds(void);

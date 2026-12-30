@@ -651,7 +651,7 @@ int main(void)
 #ifdef NRF54LM20A_WIRELESS_FULL
     bool previous_usb_mode=false;
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
-    bool previous_wireless_mode=false;
+    bool previous_wireless_mode=false,previous_wireless_hid_ready=false;
     uint32_t ble_seen=UINT32_MAX,previous_wireless_gates=UINT32_MAX;
     unsigned int usb_release_remaining=0;
 #endif
@@ -684,6 +684,7 @@ int main(void)
         wireless_ble_service();
         wireless_ble_config_service();
         wireless_ready=ble_mode&&wireless_ble_ready();
+        bool wireless_hid_ready=wireless_ble_hid_ready()&&ble_mode;
         uint32_t gates=(uint32_t)sw|((uint32_t)vbus<<1)|((uint32_t)power_ok<<2)|
             ((uint32_t)ble_ok<<3)|((uint32_t)dfu_locked<<4)|((uint32_t)dfu_owned<<5)|
             ((uint32_t)wireless_mode<<6)|((uint32_t)wireless_ready<<7);
@@ -700,10 +701,11 @@ int main(void)
             if(wireless_mode)rgb_lab_request_saved_restore();
             previous_wireless_mode=wireless_mode;
         }
-        if(wireless_mode&&ble_seen!=wireless_ble_epoch()){
+        if(wireless_mode&&(ble_seen!=wireless_ble_epoch()||wireless_hid_ready!=previous_wireless_hid_ready)){
             ble_seen=wireless_ble_epoch();
             km_lab_transport_reset();
         }
+        previous_wireless_hid_ready=wireless_hid_ready;
 #endif
         (void)keyboard_mode;
 #ifdef NRF54LM20A_WIRELESS_FULL
@@ -858,7 +860,7 @@ int main(void)
             uint8_t canonical[KM_KBD_REPORT_SIZE];
             unsigned int n=km_lab_peek(canonical);
             if(n){
-                if(!wireless_ready)km_lab_sent(); /* no offline replay */
+                if(!wireless_hid_ready)km_lab_sent(); /* no offline replay */
                 else if(!wireless_ble_send(canonical,n))km_lab_sent();
             }
             if(ble_mode)km_lab_wireless_service();

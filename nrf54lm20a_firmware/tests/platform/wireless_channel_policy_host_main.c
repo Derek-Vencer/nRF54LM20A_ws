@@ -83,6 +83,18 @@ int main(void)
     for(unsigned i=0;i<sizeof(delays)/sizeof(delays[0]);++i)
         assert(wl_ch_retry_ms(i)==delays[i]);
     assert(wl_ch_retry_ms(UINT32_MAX)==30000);
+    /* Default ATT MTU permits 20 bytes, not a 29-byte NKRO report. */
+    assert(!wl_ch_hid_fits(23,29,true));
+    assert(!wl_ch_hid_fits(31,29,true));
+    assert(wl_ch_hid_fits(32,29,true));
+    assert(!wl_ch_hid_fits(247,29,false));
+    assert(wl_ch_hid_fits(23,8,true));
+    assert(!wl_ch_hid_fits(2,0,true));
+    for(unsigned int i=0;i<5u;++i){
+        assert(wl_ch_pair_establish_retry(true,true,i)==(i<3u));
+        assert(!wl_ch_pair_establish_retry(false,true,i));
+        assert(!wl_ch_pair_establish_retry(true,false,i));
+    }
     puts("[WIRELESS_CHANNEL_POLICY_SELFTEST] PASS USB gate, physical remap, 5s hold, 50ms blink, 3 flashes, RF reserve, completion, timeout, wrap, scoped bond counts");
     return 0;
 }
