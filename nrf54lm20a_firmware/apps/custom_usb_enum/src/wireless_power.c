@@ -163,7 +163,7 @@ static int update_ctrl(uint8_t reg, uint8_t prev, uint8_t wanted, uint8_t *actua
     return (*actual & mask) == (wanted & mask) ? 0 : -EIO;
 }
 /* ADC diagnostics never change charge policy or depend on U8. */
-static bool adc_ready, adc_pre_cached;
+static bool adc_ready, adc_pre_cached, adc_battery_reinit;
 static int64_t adc_next, adc_warm_until, adc_post_due;
 static atomic_t adc_usb_removed;
 static atomic_val_t adc_removed_seen;
@@ -182,6 +182,7 @@ bool wireless_power_transport_allowed(int64_t now)
     if(!wireless_input_wireless_switch()||!hold_active||!u6_path_ready||hold_safety_latched)
         return false;
     if(service_mode==WL_WIRELESS_USB)return external_mode_live(service_mode);
+    if(service_mode==WL_BATTERY_REQUEST&&!wireless_input_vbus_absent())return false;
     const unsigned int mask=(1u<<U6_VBAT)|(1u<<U6_VSYS)|(1u<<U6_VBUS);
     bool valid=adc_ready&&now>=adc_latest.t&&now-adc_latest.t<=1500&&
                (adc_latest.valid&mask)==mask;
@@ -204,23 +205,72 @@ static int adc_write(uint8_t reg, uint8_t value, enum wl_supply_mode mode)
     if (!rc && actual!=value) rc=-EIO;
     return rc;
 }
+/* Only for measurement bootstrap on battery. Keep the ordinary ADC/charger
+ * writer restricted to external power. Recheck the actual pins and fresh
+ * charger registers before every write, never use U6 ADC itself as a gate
+ * to start the ADC. The live U8 voltage is a bounded diagnostic check only. */
+static bool battery_adc_bootstrap_ok(enum wl_supply_mode mode)
+{
+    if(mode!=WL_BATTERY_REQUEST||!hold_active||hold_safety_latched||
+       !u6_comm_ready||!u6_path_ready||charge_active()||!charge_disabled_pin()||
+       !wireless_input_wireless_switch()||!wireless_input_vbus_absent()||
+       service_usb_configured||wireless_input_pg_raw()!=1||!device_is_ready(bus))
+        return false;
+    uint8_t id=0,c1=0,c3=0,status1=0,fault=0;
+    uint16_t gauge_mv=0;
+    int rc=rd8(0x38,&id);
+    if(!rc)rc=rd8(CTRL1,&c1);
+    if(!rc)rc=rd8(CTRL3,&c3);
+    if(!rc)rc=rd8(0x1e,&status1);
+    if(!rc)rc=rd8(0x1f,&fault);
+    if(!rc)rc=gauge16(0x04,&gauge_mv);
+    return wl_battery_adc_bootstrap_ok(mode,wireless_input_wireless_switch(),
+        wireless_input_vbus_absent(),service_usb_configured,
+        hold_active&&!hold_safety_latched&&u6_comm_ready&&u6_path_ready,
+        charge_disabled_pin(),charge_active(),device_is_ready(bus),!rc,
+        id,c1,c3,status1,fault,wireless_input_pg_raw(),(int)gauge_mv);
+}
+static int adc_config_write(uint8_t reg,uint8_t value,enum wl_supply_mode mode)
+{
+    if(mode!=WL_BATTERY_REQUEST)return adc_write(reg,value,mode);
+    if(!wl_battery_adc_write_ok(reg,value)||!battery_adc_bootstrap_ok(mode))
+        return -EAGAIN;
+    /* Never touch charger control, BATFET, QON, watchdog, gauge model or
+     * charge limits from this battery-only path. */
+    int rc=i2c_reg_write_byte(bus,CHARGER,reg,value);
+    uint8_t actual=0;
+    if(!rc)rc=rd8(reg,&actual);
+    if(!rc&&actual!=value)rc=-EIO;
+    return rc;
+}
 static void adc_configure(enum wl_supply_mode mode)
 {
     if (adc_ready || !u6_comm_ready || !u6_path_ready || hold_safety_latched ||
-        !charge_disabled_pin() || !external_mode_live(mode)) return;
+        !charge_disabled_pin()) return;
+    bool battery=mode==WL_BATTERY_REQUEST;
+    if(battery){
+        if(!battery_adc_bootstrap_ok(mode)){
+            printk("[U6_ADC_BOOT] BATTERY BLOCKED; awaiting qualified path/gauge\n");
+            return;
+        }
+        adc_latest.valid=0;
+        printk("[U6_ADC_BOOT] BATTERY QUALIFIED; measurement registers only\n");
+    }else if(!external_mode_live(mode))return;
     uint8_t ctrl=0, mask=0;
     int rc=rd8(U6_ADC_CTRL,&ctrl);
     if (!rc) rc=rd8(U6_ADC_MASK,&mask);
-    if (!rc && (ctrl!=U6_ADC_CONFIG || mask!=U6_ADC_CHANNELS)) {
-        if (ctrl & 0x80u) rc=adc_write(U6_ADC_CTRL,0,mode);
-        if (!rc) rc=adc_write(U6_ADC_MASK,U6_ADC_CHANNELS,mode);
-        if (!rc) rc=adc_write(U6_ADC_CTRL,U6_ADC_CONFIG,mode);
+    if (!rc && ((battery&&adc_battery_reinit)||ctrl!=U6_ADC_CONFIG || mask!=U6_ADC_CHANNELS)) {
+        if (ctrl & 0x80u) rc=adc_config_write(U6_ADC_CTRL,0,mode);
+        if (!rc) rc=adc_config_write(U6_ADC_MASK,U6_ADC_CHANNELS,mode);
+        if (!rc) rc=adc_config_write(U6_ADC_CTRL,U6_ADC_CONFIG,mode);
     }
     if (!rc) rc=rd8(U6_ADC_CTRL,&ctrl);
     if (!rc) rc=rd8(U6_ADC_MASK,&mask);
     if (!rc && (ctrl!=U6_ADC_CONFIG || mask!=U6_ADC_CHANNELS)) rc=-EIO;
+    if(battery&&!rc&&!battery_adc_bootstrap_ok(mode))rc=-EAGAIN;
     adc_ready=rc==0;
     adc_warm_until=k_uptime_get()+U6_ADC_SETTLE_MS;
+    if(battery&&adc_ready){adc_battery_reinit=false;adc_next=adc_warm_until;}
     printk("[U6_ADC_INIT] mode=%u rc=%d ready=%u CTRL=0x%02x MASK=0x%02x\n",(unsigned)mode,rc,(unsigned)adc_ready,(unsigned)ctrl,(unsigned)mask);
     nrf54lm20a_usb_debug_printf("[U6_ADC_INIT] rc=%d ready=%u CTRL=0x%02x MASK=0x%02x",
         rc,(unsigned)adc_ready,(unsigned)ctrl,(unsigned)mask);
@@ -259,6 +309,8 @@ static void adc_service(int64_t now, const char *mode)
     int rc=-EAGAIN;
     bool ibat_inhibited=false;
     bool vbus_before=wireless_input_vbus_present();
+    bool attempted=adc_ready&&now>=adc_warm_until&&!hold_safety_latched&&
+        (charge_disabled_pin()||charge_active())&&device_is_ready(bus);
     if (adc_ready && now>=adc_warm_until && !hold_safety_latched &&
         (charge_disabled_pin() || charge_active()) && device_is_ready(bus)) {
         rc=rd8(U6_ADC_CTRL,&ctrl);
@@ -288,6 +340,15 @@ static void adc_service(int64_t now, const char *mode)
     nrf54lm20a_usb_debug_printf("[U6_ADC] t=%ums IBAT=%d IBUS=%d mA read=0x%02x rc=%d IBAT_INHIBITED=%u",
         (unsigned)now,sample.values[U6_IBAT],sample.values[U6_IBUS],
         (unsigned)sample.read,rc,(unsigned)ibat_inhibited);
+    if(service_mode==WL_BATTERY_REQUEST&&attempted){
+        const unsigned int required=(1u<<U6_VBAT)|(1u<<U6_VSYS)|(1u<<U6_VBUS);
+        if(rc||(sample.valid&required)!=required){
+            adc_ready=false;
+            sample.valid=0;
+            adc_battery_reinit=true; /* requalify on the normal 2-second path poll */
+            printk("[U6_ADC_RECOVERY] BATTERY invalid critical sample rc=%d; requalify\n",rc);
+        }
+    }
     adc_latest=sample;
     printk("[BATTERY_ADC_RTT] t=%ums phase=%s mode=%s VBAT=%d VSYS=%d VBUS=%d valid=0x%02x rc=%d\n",
         (unsigned)now,phase,mode,sample.values[U6_VBAT],sample.values[U6_VSYS],
@@ -958,8 +1019,16 @@ void wireless_power_telemetry_read(uint8_t out[POWER_TELEMETRY_SIZE])
 void wireless_power_service(int64_t now, enum wl_supply_mode mode, bool usb_configured)
 {
     static const char *const names[] = {"UNKNOWN","USB","WIRELESS_USB","BATTERY_REQUEST","OFF_REQUEST"};
+    bool battery_entry=mode==WL_BATTERY_REQUEST&&service_mode!=WL_BATTERY_REQUEST;
     service_mode=mode;
     service_usb_configured=usb_configured;
+    if(battery_entry){
+        /* Never use a pre-switch sample to qualify a new battery session. */
+        adc_latest.valid=0;
+        adc_next=now;
+        next_poll=0;
+        printk("[U6_ADC_BOOT] BATTERY_ENTRY ADC_READY=%u; fresh sample required\n",(unsigned)adc_ready);
+    }
     bool configured_source=usb_configured && wireless_input_vbus_present() &&
         wireless_input_pg_raw()==0;
     if(configured_source && (!configured_source_seen || configured_edge!=atomic_get(&adc_usb_removed)) && !charge_active()){
