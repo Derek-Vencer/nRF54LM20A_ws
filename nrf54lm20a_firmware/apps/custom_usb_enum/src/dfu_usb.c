@@ -13,6 +13,7 @@
 #define BLE_DFU 1
 #include "wireless_ble.h"
 #include "wireless_power.h"
+#include "dfu_page_work.h"
 #else
 #define BLE_DFU 0
 #endif
@@ -78,6 +79,75 @@ static struct nrf54lm20a_dfu_gate gate(void)
         .revert_supported=ready
     };
 }
+#if BLE_DFU
+/* D2/D4 remain synchronous to the existing GATT RPC. Only the real power
+ * sampling path is serviced between bounded work units. No recursive BLE
+ * dispatch, no stale-sample exemption, and no extension of the App timeout. */
+#define BLE_WORK_LIMIT_MS 90000
+#define BLE_POWER_SERVICE_MS 50
+struct ble_work {
+    int64_t started,next_service;
+    const char *phase;
+    size_t total;
+};
+static int ble_work_gate(const struct ble_work *w,size_t pos)
+{
+    int rc=0;const char *reason="ok";
+    if(k_uptime_get()-w->started>=BLE_WORK_LIMIT_MS){rc=-ETIMEDOUT;reason="deadline";}
+    else if(!ble_owner||!wireless_ble_dfu_link(ble_owner_epoch,ble_owner)){
+        rc=-ENOTCONN;reason="link";
+    }else if(!wireless_power_dfu_allowed()){
+        rc=-EAGAIN;reason="power";wireless_power_dfu_diagnose();
+    }else if(!dfu_io_idle()||!dfu_lab_keyboard_idle()||!dfu_nv_ready()||
+             !confirmed||!boot_is_img_confirmed()||mcuboot_swap_type()!=BOOT_SWAP_TYPE_NONE){
+        rc=-EBUSY;reason="interlock";
+    }
+    if(rc)nrf54lm20a_usb_debug_printf("[DFU_WORK] %s stop pos=%u reason=%s rc=%d",
+        w->phase,(unsigned int)pos,reason,rc);
+    return rc;
+}
+static int ble_work_checkpoint(struct ble_work *w,size_t pos,bool force)
+{
+    /* Check before refreshing as well: an overlong flash operation or
+     * genuinely stale sample must fail closed, not be hidden by a new read. */
+    int rc=ble_work_gate(w,pos);if(rc)return rc;
+    if(force||k_uptime_get()>=w->next_service){
+        k_sleep(K_MSEC(1));
+        dfu_lab_power_service();
+        w->next_service=k_uptime_get()+BLE_POWER_SERVICE_MS;
+        rc=ble_work_gate(w,pos);
+    }
+    return rc;
+}
+static int ble_erase_checkpoint(void *ctx,size_t pos)
+{
+    struct ble_work *w=ctx;
+    int rc=ble_work_checkpoint(w,pos,pos==0||pos==w->total);
+    if(!rc&&(pos==0||pos==w->total||pos%(64u*1024u)==0))
+        nrf54lm20a_usb_debug_printf("[DFU_ERASE] %u/%u elapsed_ms=%u",
+            (unsigned int)pos,(unsigned int)w->total,(unsigned int)(k_uptime_get()-w->started));
+    return rc;
+}
+static int ble_erase_page(void *ctx,size_t pos,size_t size)
+{
+    struct ble_work *w=ctx;
+    if(w->total!=secondary->fa_size||pos>w->total||size>w->total-pos||size!=start_offset)
+        return -ERANGE;
+    int rc=flash_area_erase(secondary,pos,size);
+    if(rc)nrf54lm20a_usb_debug_printf("[DFU_ERASE] flash_error offset=%u size=%u rc=%d",
+        (unsigned int)pos,(unsigned int)size,rc);
+    return rc;
+}
+static int ble_erase_secondary(void)
+{
+    struct ble_work w={.started=k_uptime_get(),.phase="ERASE",.total=secondary->fa_size};
+    nrf54lm20a_usb_debug_printf("[DFU_ERASE] begin size=%u page=%u",(unsigned int)w.total,(unsigned int)start_offset);
+    wireless_power_dfu_diagnose();
+    int rc=dfu_erase_pages(w.total,start_offset,ble_erase_checkpoint,ble_erase_page,&w);
+    nrf54lm20a_usb_debug_printf("[DFU_ERASE] done rc=%d elapsed_ms=%u",rc,(unsigned int)(k_uptime_get()-w.started));
+    return rc;
+}
+#endif
 bool dfu_usb_input_owned(void)
 {
     return nrf54lm20a_dfu_input_owned(&policy);
@@ -122,8 +192,24 @@ static int hash_area(const struct flash_area *fa,size_t off,const struct nrf54lm
     psa_status_t s=psa_hash_setup(&op,PSA_ALG_SHA_256);
     uint32_t pos=0;int rc=0;
     if(s!=PSA_SUCCESS)return -EIO;
+#if BLE_DFU
+    /* Boot-time trial verification passes check_link=false. It must never
+     * service hardware here before BLE/power initialization. */
+    bool maintain=check_link&&ble_dispatch;
+    struct ble_work w={.started=k_uptime_get(),.phase="HASH",.total=i->size};
+    if(maintain)nrf54lm20a_usb_debug_printf("[DFU_HASH] begin size=%u",(unsigned int)i->size);
+#endif
     while(pos<i->size){
-        if(check_link&&!live()){rc=-ENOTCONN;break;}
+#if BLE_DFU
+        if(maintain&&k_uptime_get()>=w.next_service){rc=ble_work_checkpoint(&w,pos,false);if(rc)break;}
+#endif
+        if(check_link&&!live()){
+#if BLE_DFU
+            if(maintain)rc=ble_work_gate(&w,pos);
+#endif
+            if(!rc)rc=-ENOTCONN;
+            break;
+        }
         size_t n=MIN(sizeof(hash_buf),i->size-pos);
         rc=flash_area_read(fa,off+pos,hash_buf,n);if(rc)break;
         if(psa_hash_update(&op,hash_buf,n)!=PSA_SUCCESS){rc=-EIO;break;}
@@ -133,6 +219,12 @@ static int hash_area(const struct flash_area *fa,size_t off,const struct nrf54lm
     if(!rc&&(psa_hash_finish(&op,digest,sizeof(digest),&n)!=PSA_SUCCESS||n!=32))rc=-EIO;
     (void)psa_hash_abort(&op);
     if(!rc&&memcmp(digest,i->sha256,32))rc=-EBADMSG;
+#if BLE_DFU
+    if(maintain){
+        if(!rc)rc=ble_work_checkpoint(&w,pos,true);
+        nrf54lm20a_usb_debug_printf("[DFU_HASH] done rc=%d bytes=%u elapsed_ms=%u",rc,(unsigned int)pos,(unsigned int)(k_uptime_get()-w.started));
+    }
+#endif
     return rc;
 }
 void dfu_usb_init(void)
@@ -231,7 +323,11 @@ static int begin(void)
         i.release<policy.cfg.active_release?"DOWNGRADE":"UPGRADE",
         (unsigned int)policy.cfg.active_release,(unsigned int)i.release);
     /* Only the known inactive image slot, never primary/storage/UICR. */
-    rc=flash_area_erase(secondary,0,secondary->fa_size);
+#if BLE_DFU
+    if(ble_dispatch)rc=ble_erase_secondary();
+    else
+#endif
+        rc=flash_area_erase(secondary,0,secondary->fa_size);
     if(rc||!live()||!dfu_io_idle()||mcuboot_swap_type()!=BOOT_SWAP_TYPE_NONE){abort_before_mark();return rc?rc:-EIO;}
     manifest_used=0;
     return 0;
@@ -268,8 +364,19 @@ static int finish(void)
     uint32_t version=0;
     if(!rc)rc=image_version(PARTITION_ID(slot1_partition),&version);
     if(!rc&&version!=i.release)rc=-EINVAL;
-    if(rc){nrf54lm20a_dfu_cancel(&policy);return rc;}
-    return nrf54lm20a_dfu_verified(&policy,gate(),&i,true);
+    if(rc){
+#if BLE_DFU
+        if(ble_dispatch)abort_before_mark();
+        else
+#endif
+            nrf54lm20a_dfu_cancel(&policy);
+        return rc;
+    }
+    rc=nrf54lm20a_dfu_verified(&policy,gate(),&i,true);
+#if BLE_DFU
+    if(rc&&ble_dispatch)abort_before_mark();
+#endif
+    return rc;
 }
 static int test(void)
 {

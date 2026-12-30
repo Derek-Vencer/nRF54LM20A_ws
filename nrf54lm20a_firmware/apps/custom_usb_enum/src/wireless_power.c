@@ -1008,6 +1008,17 @@ bool wireless_power_dfu_allowed(void)
            adc_ready&&now>=adc_latest.t&&now-adc_latest.t<=1500&&
            ((adc_latest.valid&((1u<<U6_VBAT)|(1u<<U6_VSYS)))==((1u<<U6_VBAT)|(1u<<U6_VSYS)))&&adc_latest.values[U6_VSYS]>=3500;
 }
+void wireless_power_dfu_diagnose(void)
+{
+    int64_t now=k_uptime_get();
+    int sample_age=recorder_stamp<0?-1:(int)(now-recorder_stamp);
+    int adc_age=adc_ready?(int)(now-adc_latest.t):-1;
+    printk("[DFU_POWER] transport=%u soc=%d recorder_age=%d adc_age=%d\n",
+        (unsigned)wireless_power_transport_allowed(now),wireless_power_soc(),sample_age,adc_age);
+    printk("[DFU_POWER] u8v=%u u6v=%d vsys=%d sample_valid=%02x adc_valid=%02x\n",
+        (unsigned)recorder_sample.u8v,adc_latest.values[U6_VBAT],adc_latest.values[U6_VSYS],
+        (unsigned)recorder_sample.valid,(unsigned)adc_latest.valid);
+}
 void wireless_power_telemetry_read(uint8_t out[POWER_TELEMETRY_SIZE])
 {
     int64_t now=k_uptime_get();

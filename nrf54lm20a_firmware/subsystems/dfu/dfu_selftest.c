@@ -1,4 +1,5 @@
 #include "dfu_policy.h"
+#include "dfu_page_work.h"
 #include <errno.h>
 #include <stddef.h>
 
@@ -6,6 +7,46 @@
 static const struct nrf54lm20a_dfu_config cfg = {1, 10, 5, 128};
 static const struct nrf54lm20a_dfu_gate ok = {true,true,true,true,true,true};
 static const struct nrf54lm20a_dfu_image img = {1, 128, 11, 5, {1,2,3}};
+struct erase_fake {
+    size_t erased,page,checks,fail_check,fail_erase;
+};
+static int fake_checkpoint(void *ctx,size_t pos)
+{
+    struct erase_fake *f=ctx;
+    if(pos!=f->erased)return -EINVAL;
+    ++f->checks;
+    return pos==f->fail_check?-EAGAIN:0;
+}
+static int fake_erase(void *ctx,size_t pos,size_t page)
+{
+    struct erase_fake *f=ctx;
+    if(pos!=f->erased||page!=f->page||f->checks!=pos/page+1)return -EINVAL;
+    if(pos==f->fail_erase)return -EIO;
+    f->erased+=page;return 0;
+}
+static int page_work_selftest(void)
+{
+    const size_t never=(size_t)-1;
+    struct erase_fake f={.page=16,.fail_check=never,.fail_erase=never};
+    CHECK(dfu_erase_pages(0,16,fake_checkpoint,fake_erase,&f)==-EINVAL);
+    CHECK(dfu_erase_pages(48,0,fake_checkpoint,fake_erase,&f)==-EINVAL);
+    CHECK(dfu_erase_pages(48,32,fake_checkpoint,fake_erase,&f)==-EINVAL);
+    CHECK(dfu_erase_pages(48,16,NULL,fake_erase,&f)==-EINVAL);
+    CHECK(f.erased==0&&f.checks==0);
+    CHECK(dfu_erase_pages(48,16,fake_checkpoint,fake_erase,&f)==0);
+    CHECK(f.erased==48&&f.checks==4);
+    /* Loss of fresh power/link before any page, between pages, or during
+     * the final page cannot advance into the upload phase. */
+    for(size_t stop=0;stop<=48;stop+=16){
+        f=(struct erase_fake){.page=16,.fail_check=stop,.fail_erase=never};
+        CHECK(dfu_erase_pages(48,16,fake_checkpoint,fake_erase,&f)==-EAGAIN);
+        CHECK(f.erased==stop&&f.checks==stop/16+1);
+    }
+    f=(struct erase_fake){.page=16,.fail_check=never,.fail_erase=16};
+    CHECK(dfu_erase_pages(48,16,fake_checkpoint,fake_erase,&f)==-EIO);
+    CHECK(f.erased==16&&f.checks==2);
+    return 0;
+}
 static int stage(struct nrf54lm20a_dfu_policy *d)
 {
     uint32_t token;
@@ -18,6 +59,7 @@ static int stage(struct nrf54lm20a_dfu_policy *d)
 }
 int nrf54lm20a_dfu_selftest(void)
 {
+    CHECK(page_work_selftest()==0);
     struct nrf54lm20a_dfu_policy d = {0};
     struct nrf54lm20a_dfu_image bad = img;
     struct nrf54lm20a_dfu_gate g = ok;

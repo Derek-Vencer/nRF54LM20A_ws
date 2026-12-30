@@ -513,6 +513,15 @@ static int usb_start(void)
     return 0;
 }
 #if NRF54LM20A_USB_DFU
+void dfu_lab_power_service(void)
+{
+#ifdef NRF54LM20A_WIRELESS_INPUT_LAB
+    /* Exactly the same supply sampling path as main(), not a synthetic
+     * timestamp refresh. This function does not re-enter BLE/DFU dispatch. */
+    wireless_input_service(k_uptime_get(),atomic_get(&configuration)&&
+        !atomic_get(&fault)&&!usbd_is_suspended(&enum_usbd));
+#endif
+}
 bool dfu_lab_keyboard_idle(void)
 {
 #if NRF54LM20A_RGB_LAB

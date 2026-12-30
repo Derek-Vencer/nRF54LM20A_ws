@@ -14,4 +14,7 @@ int dfu_usb_api(const uint8_t *q,size_t len,uint8_t out[32]);
 /* Actual current USB configuration/epoch, provided by main.c. */
 bool dfu_lab_link_ok(uint32_t epoch);
 bool dfu_lab_keyboard_idle(void);
+/* Main-thread only; refresh actual GPIO and power measurements between BLE
+ * flash operations, without dispatching a second API command. */
+void dfu_lab_power_service(void);
 #endif

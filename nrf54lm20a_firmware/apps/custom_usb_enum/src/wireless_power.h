@@ -6,6 +6,7 @@
 #include "power_telemetry_wire.h"
 int wireless_power_soc(void);
 bool wireless_power_dfu_allowed(void);
+void wireless_power_dfu_diagnose(void);
 void wireless_power_telemetry_read(uint8_t out[POWER_TELEMETRY_SIZE]);
 void wireless_power_init(void);
 bool wireless_power_transport_allowed(int64_t now);
