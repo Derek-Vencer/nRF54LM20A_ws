@@ -209,6 +209,7 @@ void km_lab_wireless_service(void)
     if(event!=WL_CH_NONE)wireless_ble_request(event,channels.selected);
     int done=wireless_ble_pair_success();
     if(done>=0)(void)wl_ch_pair_done(&channels,(uint8_t)done);
+    else if(done==-2)(void)wl_ch_pair_done(&channels,channels.selected);
     rgb_fx_channel_indicator(wl_ch_indicator_active(&channels),
         wl_ch_led_on(&channels,now),channels.led_r,channels.led_s);
 }
