@@ -54,6 +54,10 @@ static uint8_t hash_buf[512];
 static uint8_t ble_owner,ble_trial,ble_marked;
 static uint32_t ble_owner_epoch;
 static bool ble_dispatch;
+static bool verified_power_wait;
+#define DFU_TRANSFER_TIMEOUT_MS 30000
+#define DFU_USB_VERIFIED_TIMEOUT_MS 300000
+#define DFU_BLE_VERIFIED_TIMEOUT_MS 600000
 bool dfu_ble_keep_radio(void){return ble_owner||ble_trial||ble_marked;}
 uint8_t dfu_ble_trial_slot(void){return ble_trial;}
 static bool live(void)
@@ -273,17 +277,47 @@ static void abort_before_mark(void)
         if(policy.state==NRF54LM20A_DFU_ABORT_REQUIRED)
             (void)nrf54lm20a_dfu_cleanup(&policy,true,mcuboot_swap_type()==BOOT_SWAP_TYPE_NONE,true);
     }
-    manifest_used=0;ble_owner=0;
+    manifest_used=0;ble_owner=0;verified_power_wait=false;
 }
 void dfu_usb_service(bool link,bool tx_idle,uint32_t epoch)
 {
     bool changed=session_epoch!=epoch;
     session_epoch=epoch;session_link=link;
-    if(((ble_owner?!live():(changed||!link))||k_uptime_get()>=deadline)&&
-       (manifest_used||(policy.initialized&&policy.state>=NRF54LM20A_DFU_RECEIVING&&policy.state<=NRF54LM20A_DFU_VERIFIED)))
+    bool owner_link=link&&!changed;
+    bool owner_power=true;
+#if BLE_DFU
+    if(ble_owner){
+        owner_link=wireless_ble_dfu_link(ble_owner_epoch,ble_owner);
+        owner_power=wireless_power_dfu_allowed();
+    }
+#endif
+    enum nrf54lm20a_dfu_abort_reason reason=nrf54lm20a_dfu_wait_reason(
+        policy.state,manifest_used!=0,ble_owner!=0,owner_link,owner_power,k_uptime_get()>=deadline);
+    if(reason!=NRF54LM20A_DFU_KEEP){
+        static const char *const names[]={"keep","link","power","deadline"};
+        printk("[DFU_SESSION] abort=%s state=%u slot=%u written=%u t=%u\n",
+            names[reason],(unsigned int)policy.state,(unsigned int)ble_owner,
+            (unsigned int)policy.written,(unsigned int)k_uptime_get());
+#if BLE_DFU
+        if(reason==NRF54LM20A_DFU_ABORT_POWER)wireless_power_dfu_diagnose();
+#endif
         abort_before_mark();
+    }
+#if BLE_DFU
+    if(ble_owner&&policy.state==NRF54LM20A_DFU_VERIFIED){
+        bool wait=!owner_power;
+        if(wait!=verified_power_wait){
+            verified_power_wait=wait;
+            printk("[DFU_SESSION] verified power=%s slot=%u t=%u\n",wait?"WAIT":"READY",
+                (unsigned int)ble_owner,(unsigned int)k_uptime_get());
+            if(wait)wireless_power_dfu_diagnose();
+        }
+    }else verified_power_wait=false;
+#endif
     if(ble_owner&&!live()&&(reboot_pending||policy.state>=NRF54LM20A_DFU_MARKING)){
         /* Leave MCUboot metadata untouched; recover through USB or the same BT slot. */
+        printk("[DFU_SESSION] post_mark link/power lost state=%u slot=%u; boot metadata retained\n",
+            (unsigned int)policy.state,(unsigned int)ble_owner);
         ble_owner=0;reboot_pending=false;
     }
     if(reboot_pending&&(ble_owner?live():(link&&tx_idle))&&dfu_io_idle()&&k_uptime_get()>=reboot_at){
@@ -381,6 +415,10 @@ static int finish(void)
 static int test(void)
 {
     if(policy.state!=NRF54LM20A_DFU_VERIFIED||mcuboot_swap_type()!=BOOT_SWAP_TYPE_NONE)return -EPERM;
+    if(k_uptime_get()>=deadline){
+        printk("[DFU_SESSION] mark refused: deadline\n");
+        abort_before_mark();return -ETIMEDOUT;
+    }
     struct nrf54lm20a_dfu_gate g=gate();
     if(!g.power_ok||!g.io_quiet||!g.storage_ok||!g.current_confirmed)return -EBUSY;
     int rc=dfu_nv_write(manifest,sizeof(manifest));if(rc)return rc;
@@ -433,7 +471,16 @@ static int dfu_api(const uint8_t *q,size_t len,uint8_t out[32])
     else if(cmd==KDF_DATA)rc=data(q,len);
     else if(cmd==KDF_FINISH)rc=finish();
     else if(cmd==KDF_TEST)rc=test();
-    deadline=k_uptime_get()+(policy.state==NRF54LM20A_DFU_VERIFIED?300000:30000);
+    /* Start the user wait only on successful D4. Status reads and refused
+     * mark attempts cannot extend the absolute verified deadline. */
+    if(policy.state!=NRF54LM20A_DFU_VERIFIED)
+        deadline=k_uptime_get()+DFU_TRANSFER_TIMEOUT_MS;
+    else if(cmd==KDF_FINISH&&!rc){
+        deadline=k_uptime_get()+(ble_owner?DFU_BLE_VERIFIED_TIMEOUT_MS:DFU_USB_VERIFIED_TIMEOUT_MS);
+        printk("[DFU_SESSION] verified slot=%u written=%u wait_ms=%u\n",
+            (unsigned int)ble_owner,(unsigned int)policy.written,
+            (unsigned int)(ble_owner?DFU_BLE_VERIFIED_TIMEOUT_MS:DFU_USB_VERIFIED_TIMEOUT_MS));
+    }
     if(rc||(cmd!=KDF_DATA&&cmd!=KDF_MANIFEST_PART))
         nrf54lm20a_usb_debug_printf("[DFU] cmd=%02x rc=%d state=%u written=%u",cmd,rc,(unsigned int)policy.state,(unsigned int)policy.written);
     reply(cmd,rc,out);return 1;
