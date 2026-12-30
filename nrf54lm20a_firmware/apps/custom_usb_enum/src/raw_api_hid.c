@@ -141,6 +141,7 @@ int raw_api_transport_dispatch(const uint8_t *q,size_t len,uint8_t out[RAW_API_S
     if(ble&&q[1]>=0xd1u&&q[1]<=0xd8u)return -ENOTSUP;
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
     if(q[1]==4u)return wireless_ble_bond_status(out);
+    if(q[1]==5u||q[1]==6u)return wireless_ble_host_api(q,len,out,ble);
 #endif
     int rc;
         /* Read-only explicit SKU/capability marker. Independent of cached USB strings. */
@@ -162,6 +163,7 @@ int raw_api_transport_dispatch(const uint8_t *q,size_t len,uint8_t out[RAW_API_S
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
             out[8]=1; /* BT1..BT4/RF remap support */
             out[10]=1; /* BLE configuration transport and bond status */
+            out[13]=1; /* FA05/06 paired host metadata */
 #endif
 #if NRF54LM20A_KEYMAP_STORAGE && !defined(NRF54LM20A_WIRELESS_DFU)
             out[9]=1; /* read-only FA 03 NV 00 preflight */
