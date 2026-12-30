@@ -5,6 +5,8 @@
 void wireless_input_init(void);
 void wireless_input_service(int64_t now, bool usb_configured);
 bool wireless_input_vbus_present(void);
+/* Positive evidence of absent USB, not an unknown input. */
+bool wireless_input_vbus_absent(void);
 bool wireless_input_usb_mode(void);
 /* Validated slide-switch position, independent of VBUS. */
 bool wireless_input_wireless_switch(void);
