@@ -3,11 +3,13 @@
 #include "wireless_ble.h"
 #include "bt_settings_shared.h"
 #include "keymap_hid_lab.h"
+#include "keymap_nv.h"
 #include "raw_api_hid.h"
 #include "wireless_power.h"
 #include "dfu_usb.h"
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/util.h>
 #include <stdio.h>
 #include <zephyr/sys/printk.h>
 #include <errno.h>
@@ -22,6 +24,11 @@
 #include <bluetooth/services/hids.h>
 
 #define BT_CHANNELS 4u
+BUILD_ASSERT(IS_ENABLED(CONFIG_BT_ID_AUTO_SWAP_MATCHING_BONDS));
+BUILD_ASSERT(!IS_ENABLED(CONFIG_BT_ID_UNPAIR_MATCHING_BONDS));
+BUILD_ASSERT(!IS_ENABLED(CONFIG_BT_CENTRAL));
+BUILD_ASSERT(!IS_ENABLED(CONFIG_BT_ID_ALLOW_UNAUTH_OVERWRITE));
+BUILD_ASSERT(!IS_ENABLED(CONFIG_BT_SMP_ALLOW_UNAUTH_OVERWRITE));
 
 BT_HIDS_DEF(wl_hids,KM_KBD_REPORT_SIZE-1,KM_MEDIA_REPORT_SIZE-1,1);
 static const struct bt_data ad[]={
@@ -46,6 +53,31 @@ static int64_t pair_persist_deadline;
 static uint8_t requested_channel;
 static enum wl_ch_event requested_event;
 static int64_t retry_at;
+static uint8_t resume_channel;
+static unsigned int retry_failures;
+static atomic_t link_failed,link_secure_event,pair_abort;
+static bool pair_failed_notice;
+static void retry_schedule(void)
+{
+    uint32_t delay=wl_ch_retry_ms(retry_failures);
+    if(retry_failures<5u)++retry_failures;
+    retry_at=k_uptime_get()+delay;
+    printk("[BT] RETRY_BACKOFF ms=%u\n",(unsigned)delay);
+}
+static void remember_channel(uint8_t channel)
+{
+    if(channel>=BT_CHANNELS||dfu_usb_locked()||dfu_ble_trial_slot())return;
+    resume_channel=channel;
+    int rc=km_nv_bt_slot_write(channel);
+    printk("[BT] LAST_SLOT BT%u rc=%d\n",channel+1u,rc);
+}
+/* Security errors in a user-opened pairing window must not cause endless
+ * open advertising to a Windows host with stale keys. Never unpair here. */
+static void connection_security_failed(void)
+{
+    atomic_set(&link_failed,1);
+    if(atomic_cas(&pairing,1,0))atomic_set(&pair_abort,1);
+}
 
 static struct bt_conn *peer_get(void)
 {
@@ -356,7 +388,7 @@ static int hid_init(void)
 static void connected(struct bt_conn *c,uint8_t err)
 {
     atomic_clear(&advertising);
-    if(err){printk("[BT] CONNECT_FAIL rc=%u\n",(unsigned)err);return;}
+    if(err){atomic_set(&link_failed,1);printk("[BT] CONNECT_FAIL rc=%u\n",(unsigned)err);return;}
     if(!selected_peer(c)||bt_hids_connected(&wl_hids,c)){
         (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);return;
     }
@@ -366,8 +398,12 @@ static void connected(struct bt_conn *c,uint8_t err)
     peer=bt_conn_ref(c);atomic_inc(&link_epoch);
     k_spin_unlock(&lock,k);
     printk("[BT] CONNECT BT%d\n",(int)atomic_get(&selected_id));
-    if(bt_conn_set_security(c,BT_SECURITY_L2))
+    int rc=bt_conn_set_security(c,BT_SECURITY_L2);
+    if(rc){
+        connection_security_failed();
+        printk("[BT] SECURITY_REQUEST rc=%d\n",rc);
         (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+    }
 }
 static void disconnected(struct bt_conn *c,uint8_t reason)
 {
@@ -389,14 +425,23 @@ static void security_changed(struct bt_conn *c,bt_security_t level,enum bt_secur
     if(!selected_peer(c))return;
     atomic_set(&secured,!err&&level>=BT_SECURITY_L2);atomic_inc(&link_epoch);
     printk("[BT] SECURITY BT%d level=%u err=%d\n",(int)atomic_get(&selected_id),(unsigned)level,(int)err);
-    if(err||level<BT_SECURITY_L2)(void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+    if(err||level<BT_SECURITY_L2){
+        connection_security_failed();
+        (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+    }else atomic_set(&link_secure_event,1);
 }
 BT_CONN_CB_DEFINE(wl_callbacks)={
     .connected=connected,.disconnected=disconnected,.security_changed=security_changed,.le_param_updated=cfg_param_updated
 };
 static void pairing_complete(struct bt_conn *c,bool bonded)
 {
-    if(bonded&&selected_peer(c)&&atomic_cas(&pairing,1,0)){
+    if(!selected_peer(c))return;
+    if(!bonded){
+        connection_security_failed();
+        (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        return;
+    }
+    if(atomic_cas(&pairing,1,0)){
         int id=(int)atomic_get(&selected_id);
         atomic_set(&paired_channel,id-1);
         printk("[BT] BONDED BT%d\n",id);
@@ -405,6 +450,7 @@ static void pairing_complete(struct bt_conn *c,bool bonded)
 static void pairing_failed(struct bt_conn *c,enum bt_security_err reason)
 {
     printk("[BT] PAIR_FAIL rc=%d\n",(int)reason);
+    if(selected_peer(c))connection_security_failed();
     (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 }
 static struct bt_conn_auth_info_cb pairing_cb={
@@ -449,6 +495,13 @@ int wireless_ble_init(void)
         unsigned int counts[BT_CHANNELS];
         int live=channel_bond_snapshot(counts);
         if(saved<0||live!=saved)rc=saved<0?saved:-EIO;
+        else{
+            uint8_t slot=0xff;
+            int slot_rc=km_nv_bt_slot_read(&slot);
+            resume_channel=wl_ch_restore(slot,counts);
+            printk("[BT] RESTORE_SLOT BT%u saved_rc=%d counts=%u,%u,%u,%u\n",
+                resume_channel+1u,slot_rc,counts[0],counts[1],counts[2],counts[3]);
+        }
     }
     initialized=!rc;init_error=rc;
     printk("[BT] INIT rc=%d channels=%u stage=%s\n",rc,initialized?BT_CHANNELS:0u,rc?stage:"ready");
@@ -499,6 +552,7 @@ static int start_adv(uint8_t id,bool pair)
 {
     if(!id||id>BT_CHANNELS)return -EINVAL;
     if(!bt_settings_shared_healthy())return -EIO;
+    atomic_set(&selected_id,id);
     int rc=bt_le_filter_accept_list_clear();
     struct bond_list b={0};
     if(!rc&&!pair)bt_foreach_bond(id,bond_entry,&b);
@@ -537,7 +591,9 @@ int wireless_ble_factory_reset(void)
     pending=false;identity_wait=false;awaiting_pair=false;pair_candidate=-1;
     atomic_clear(&pairing);atomic_set(&paired_channel,-1);
     atomic_clear(&secured);atomic_inc(&link_epoch);
-    atomic_set(&selected_id,0);requested_channel=0;
+    atomic_set(&selected_id,0);requested_channel=0;resume_channel=0;
+    atomic_clear(&pair_abort);atomic_clear(&link_failed);atomic_clear(&link_secure_event);
+    pair_failed_notice=false;retry_failures=0;
     int rc=0;
     for(uint8_t id=1;id<=BT_CHANNELS;++id){
         int err=bt_unpair(id,NULL);
@@ -546,6 +602,7 @@ int wireless_ble_factory_reset(void)
     unsigned int counts[BT_CHANNELS];
     int live=channel_bond_snapshot(counts),saved=bt_settings_shared_count_bonds();
     if(!rc&&(live!=0||saved!=0||!bt_settings_shared_healthy()))rc=-EIO;
+    if(!rc)rc=km_nv_bt_slot_write(0);
     struct bt_conn *c=peer_get();
     if(c){(void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);bt_conn_unref(c);}
     printk("[BT] FACTORY_BONDS live=%d stored=%d rc=%d\n",live,saved,rc);
@@ -572,7 +629,11 @@ void wireless_ble_enable(bool on)
     identity_wait=false;
     awaiting_pair=false;
     pair_candidate=-1;
-    requested_event=on?WL_CH_SELECT:WL_CH_CANCEL; if(on&&dfu_ble_trial_slot())requested_channel=dfu_ble_trial_slot()-1u;
+    requested_event=on?WL_CH_SELECT:WL_CH_CANCEL;
+    if(on)requested_channel=dfu_ble_trial_slot()?dfu_ble_trial_slot()-1u:resume_channel;
+    atomic_clear(&pair_abort);atomic_clear(&link_failed);atomic_clear(&link_secure_event);
+    pair_failed_notice=false;retry_failures=0;retry_at=0;
+    if(on)printk("[BT] RESUME_SLOT BT%u\n",requested_channel+1u);
     if(!on){atomic_clear(&pairing);atomic_set(&paired_channel,-1);}
 }
 void wireless_ble_request(enum wl_ch_event e,uint8_t channel)
@@ -589,6 +650,8 @@ void wireless_ble_request(enum wl_ch_event e,uint8_t channel)
     pair_candidate=-1;
     disconnect_requested=false;
     atomic_clear(&secured);atomic_clear(&pairing);atomic_set(&paired_channel,-1);
+    atomic_clear(&pair_abort);atomic_clear(&link_failed);atomic_clear(&link_secure_event);
+    pair_failed_notice=false;retry_failures=0;
     atomic_inc(&link_epoch);
 }
 void wireless_ble_service(void)
@@ -601,6 +664,15 @@ void wireless_ble_service(void)
         /* Initialization and storage health are separate. Keep radio disabled
          * while unhealthy; a verified transient replay can restore health. */
     }
+    if(atomic_cas(&pair_abort,1,0)&&awaiting_pair){
+        printk("[BT] PAIR_ABORT BT%u; remove stale host entry, long press to retry\n",
+            requested_channel+1u);
+        wireless_ble_request(WL_CH_PAIR_TIMEOUT,requested_channel);
+        pair_failed_notice=true;
+    }
+    bool failed=atomic_set(&link_failed,0)!=0;
+    if(atomic_set(&link_secure_event,0)&&!failed)retry_failures=0;
+    if(failed&&!pending)retry_schedule();
     if(pending){
         stop_adv();
         if(atomic_get(&advertising))return;
@@ -643,11 +715,15 @@ void wireless_ble_service(void)
             }
         }
         if(!rc)rc=start_adv(id,pair);
-        if(rc)atomic_clear(&pairing);
         retry_at=k_uptime_get()+1000;
         printk("[BT] %s BT%u rc=%d\n",pair?"PAIR":"SELECT",id,rc);
-        if(!pair&&rc==-ENOENT)printk("[BT] SELECT_UNBONDED BT%u; long press to pair\n",id);
-        if(rc&&pair)atomic_set(&selected_id,0);
+        if(rc&&pair){
+            atomic_clear(&pairing);atomic_set(&selected_id,0);pair_failed_notice=true;
+        }else if(!pair&&rc==-ENOENT){
+            atomic_set(&selected_id,0);
+            printk("[BT] SELECT_UNBONDED BT%u; long press to pair\n",id);
+        }else if(!pair&&!rc)remember_channel(requested_channel);
+        else if(rc)retry_schedule();
         return;
     }
     if(identity_wait){
@@ -669,6 +745,7 @@ void wireless_ble_service(void)
         }else if(k_uptime_get()>=identity_deadline){
             identity_wait=false;
             printk("[BT] ID_PERSIST_TIMEOUT; no advertising\n");
+            pair_failed_notice=true;
         }
         return;
     }
@@ -683,6 +760,9 @@ void wireless_ble_service(void)
     retry_at=k_uptime_get()+1000;
     int rc=start_adv((uint8_t)atomic_get(&selected_id),pair);
     if(pair)printk("[BT] PAIR_RETRY BT%d rc=%d\n",(int)atomic_get(&selected_id),rc);
+    if(rc==-ENOENT&&!pair)atomic_set(&selected_id,0);
+    else if(rc)retry_schedule();
+    else if(!pair&&resume_channel!=requested_channel)remember_channel(requested_channel);
 }
 bool wireless_ble_available(void){return initialized&&bt_settings_shared_healthy();}
 int wireless_ble_factory_error(void)
@@ -727,6 +807,7 @@ uint32_t wireless_ble_epoch(void){return (uint32_t)atomic_get(&link_epoch);}
 uint8_t wireless_ble_leds(void){return wireless_ble_ready()?(uint8_t)atomic_get(&leds):0;}
 int wireless_ble_pair_success(void)
 {
+    if(pair_failed_notice){pair_failed_notice=false;return -2;}
     int channel=(int)atomic_set(&paired_channel,-1);
     if(channel>=0){
         bt_set_bondable(false);
@@ -737,11 +818,13 @@ int wireless_ble_pair_success(void)
            channel_bonds_match((uint8_t)pair_candidate,true)){
             channel=pair_candidate;pair_candidate=-1;awaiting_pair=false;
             printk("[BT] PAIR_PERSIST_OK BT%d total=%d\n",channel+1,expected_bonds+1);
+            remember_channel((uint8_t)channel);
             atomic_inc(&link_epoch);return channel;
         }
         if(k_uptime_get()>=pair_persist_deadline){
             printk("[BT] BOND_PERSIST_TIMEOUT; disconnect\n");
             wireless_ble_request(WL_CH_PAIR_TIMEOUT,(uint8_t)pair_candidate);
+            pair_failed_notice=true;
             pair_candidate=-1;
         }
     }
