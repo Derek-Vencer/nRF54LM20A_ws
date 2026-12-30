@@ -62,6 +62,28 @@ void nrf54lm20a_dfu_cancel(struct nrf54lm20a_dfu_policy *d);
 int nrf54lm20a_dfu_cleanup(struct nrf54lm20a_dfu_policy *d, bool quiesced,
                          bool no_boot_request, bool staging_safe);
 bool nrf54lm20a_dfu_busy(const struct nrf54lm20a_dfu_policy *d);
+/* A verified, immutable BLE staging image needs no flash operations while
+ * waiting for the user. A temporary power-gate failure blocks marking but
+ * does not discard the image. Link loss and the bounded deadline still abort.
+ * Never cancel an already marked image through this pre-mark service. */
+enum nrf54lm20a_dfu_abort_reason {
+    NRF54LM20A_DFU_KEEP, NRF54LM20A_DFU_ABORT_LINK,
+    NRF54LM20A_DFU_ABORT_POWER, NRF54LM20A_DFU_ABORT_DEADLINE
+};
+static inline enum nrf54lm20a_dfu_abort_reason nrf54lm20a_dfu_wait_reason(
+    enum nrf54lm20a_dfu_state state, bool manifest_pending, bool ble,
+    bool link_ok, bool power_ok, bool expired)
+{
+    if (state == NRF54LM20A_DFU_MARKING || state == NRF54LM20A_DFU_REBOOT_READY ||
+        state == NRF54LM20A_DFU_RECOVERY_REQUIRED ||
+        (state == NRF54LM20A_DFU_IDLE && !manifest_pending))
+        return NRF54LM20A_DFU_KEEP;
+    if (!link_ok) return NRF54LM20A_DFU_ABORT_LINK;
+    if (expired) return NRF54LM20A_DFU_ABORT_DEADLINE;
+    if (!power_ok && !(ble && state == NRF54LM20A_DFU_VERIFIED))
+        return NRF54LM20A_DFU_ABORT_POWER;
+    return NRF54LM20A_DFU_KEEP;
+}
 /* Own physical input only for an accepted staging transaction (including
  * staged verification, boot marking and required cleanup/recovery).
  * A fresh trial boot has no active transaction: allow keyboard testing. */
