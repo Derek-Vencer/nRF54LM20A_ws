@@ -947,7 +947,12 @@ int main(void)
 #if NRF54LM20A_RAW_API
             raw_api_hid_status();
 #endif
+#if NRF54LM20A_USB_DFU
+            /* Keep power telemetry cadence unchanged; reduce repetitive diagnostic bursts while staging. */
+            next_log = now + (dfu_usb_input_owned() ? 10000 : 2000);
+#else
             next_log = now + 2000;
+#endif
         }
         k_sleep(K_MSEC(5));
     }
