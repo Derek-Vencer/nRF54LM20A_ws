@@ -95,6 +95,20 @@ int main(void)
         assert(!wl_ch_pair_establish_retry(false,true,i));
         assert(!wl_ch_pair_establish_retry(true,false,i));
     }
+    assert(!wl_ch_handoff_ready(true,100,1000));
+    assert(!wl_ch_handoff_ready(false,100,299));
+    assert(wl_ch_handoff_ready(false,100,300));
+    assert(wl_ch_handoff_ready(false,UINT32_MAX-99u,100));
+    for(unsigned n=0;n<3u;++n){
+        uint32_t delay=8000u<<n;
+        assert(!wl_ch_adv_refresh_due(true,true,false,false,n,100,100+delay-1));
+        assert(wl_ch_adv_refresh_due(true,true,false,false,n,100,100+delay)==(n<2u));
+        assert(!wl_ch_adv_refresh_due(false,true,false,false,n,0,60000));
+        assert(!wl_ch_adv_refresh_due(true,false,false,false,n,0,60000));
+        assert(!wl_ch_adv_refresh_due(true,true,true,false,n,0,60000));
+        assert(!wl_ch_adv_refresh_due(true,true,false,true,n,0,60000));
+    }
+    assert(wl_ch_adv_refresh_due(true,true,false,false,0,UINT32_MAX-99u,7900));
     puts("[WIRELESS_CHANNEL_POLICY_SELFTEST] PASS USB gate, physical remap, 5s hold, 50ms blink, 3 flashes, RF reserve, completion, timeout, wrap, scoped bond counts");
     return 0;
 }
