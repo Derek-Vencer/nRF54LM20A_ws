@@ -155,6 +155,13 @@ bool wireless_input_vbus_present(void)
         gpio_pin_get_raw(pins[VBUS].port, pins[VBUS].pin)==0;
 }
 
+bool wireless_input_vbus_absent(void)
+{
+    return (configured & filtered.valid & B(VBUS)) &&
+        (filtered.stable & B(VBUS)) &&
+        gpio_pin_get_raw(pins[VBUS].port,pins[VBUS].pin)==1;
+}
+
 bool wireless_input_usb_mode(void)
 {
     return wireless_input_vbus_present() &&
