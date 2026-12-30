@@ -2,12 +2,14 @@
 #define NRF54LM20A_WIRELESS_BLE_H
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include "wireless_channel_policy.h"
 
 /* Main-loop API. BLE callbacks only update connection/notification state. */
 int wireless_ble_init(void);
 int wireless_ble_factory_reset(void);
 int wireless_ble_bond_status(uint8_t out[32]);
+int wireless_ble_host_api(const uint8_t *q,size_t len,uint8_t out[32],bool ble);
 void wireless_ble_config_service(void);
 void wireless_ble_test_event(uint8_t type,uint8_t a,uint8_t b,uint8_t d);
 bool wireless_ble_available(void);
