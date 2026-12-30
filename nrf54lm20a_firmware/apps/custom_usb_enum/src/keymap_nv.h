@@ -11,6 +11,10 @@ void km_nv_changed(void);
 void km_nv_wireless_defaults(struct km_state *k,const km_layers defaults[KM_PROFILES]);
 int km_nv_bt_slot_read(uint8_t *slot);
 int km_nv_bt_slot_write(uint8_t slot);
+#define KM_BT_HOST_BYTES 35u
+int km_nv_bt_host_read(uint8_t slot,uint8_t data[KM_BT_HOST_BYTES]);
+int km_nv_bt_host_write(uint8_t slot,const uint8_t data[KM_BT_HOST_BYTES]);
+int km_nv_bt_host_clear(uint8_t slot);
 #endif
 int km_nv_nkro_load(const struct km_state *k,bool *enabled);
 int km_nv_nkro_save(struct km_state *k,bool enabled);
