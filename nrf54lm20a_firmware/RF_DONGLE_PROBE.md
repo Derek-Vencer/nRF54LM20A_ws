@@ -37,3 +37,15 @@ If boot still stalls, collect updated PC/LR, addr2line and GRTC clock registers.
 If boot succeeds, external LFXO hardware/configuration remains to be confirmed;
 no production timing, power, or RF claims. Re-read _SEGGER_RTT ELF address.
 Versioned build directories RF_DONGLE_USB_ONLY_V012 and RF_DONGLE_PROBE_V012 preserve the v0.1.1 ELF for comparisons.
+
+## v0.1.3 USB-only SysTick isolation
+v0.1.2 effective configuration selects LFLPRC, but user reports no RTT.
+New PC/LR not yet collected, so do not assume the same stall or external oscillator fault.
+Build bash scripts/build_dongle_rf.sh systick
+USB-only Cortex-M33 SysTick, GRTC timer and ESB disabled. Do not use for production timing, low-power or RF.
+USB PID and descriptor unchanged except version. Explicit build verification prevents export if GRTC or ESB is enabled.
+New build directory RF_DONGLE_USB_SYSTICK_V013 and dongle_v0.1.3_usb_systick.hex.
+Use arm-zephyr-eabi-nm -n <elf> | grep -E '(_SEGGER_RTT|dongle_boot_stage| main)$'
+J-Link read dongle_boot_stage: d0610001 main first store; d0610002 after first printk; d0610003 before USB start; d0610004 USB init succeeded; d06100ff USB init failed.
+No marker means main() not yet proven (RAM may contain uninitialized or stale data); compare debugger PC and fresh reset.
+This does not fix GRTC hardware and is not a replacement for final GRTC/RF validation.

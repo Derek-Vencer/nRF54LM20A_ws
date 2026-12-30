@@ -14,15 +14,28 @@
 #endif
 #include "rf_frame.h"
 #include "rf_status.h"
+#if defined(CONFIG_CORTEX_M_SYSTICK)
+#if defined(CONFIG_ESB) || defined(CONFIG_NRF_GRTC_TIMER) || defined(CONFIG_NRF_GRTC_START_SYSCOUNTER)
+#error "SysTick diagnostic must be USB only, without GRTC driver"
+#endif
+#define DONGLE_VERSION "v0.1.3"
+#define DONGLE_BCD 0x0103
+#define TIMER_NAME "SysTick"
+#else
 #if !defined(CONFIG_NRF_GRTC_TIMER_SOURCE_LFLPRC)
 #error "Dongle GRTC diagnosis requires LFLPRC clock source"
 #endif
+#define DONGLE_VERSION "v0.1.2"
+#define DONGLE_BCD 0x0102
+#define TIMER_NAME "GRTC/LFLPRC"
+#endif
+volatile uint32_t dongle_boot_stage;
 #define WINDOW_MS 30000
 #define LAB_CHANNEL 40u
 USBD_DEVICE_DEFINE(dongle, DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)), 0x195d, 0x9001);
 USBD_DESC_LANG_DEFINE(lang);
 USBD_DESC_MANUFACTURER_DEFINE(mfr, "nRF54LM20A");
-USBD_DESC_PRODUCT_DEFINE(product, "nRF54LM20A RF Dongle v0.1.2");
+USBD_DESC_PRODUCT_DEFINE(product, "nRF54LM20A RF Dongle " DONGLE_VERSION);
 USBD_CONFIGURATION_DEFINE(fs, 0, 50, NULL);
 static const struct device *const hid = DEVICE_DT_GET_ONE(zephyr_hid_device);
 static const uint8_t desc[] = {
@@ -114,7 +127,7 @@ static int usb_start(void) {
     CHECK_STEP(usbd_add_descriptor(&dongle,&mfr));
     CHECK_STEP(usbd_add_descriptor(&dongle,&product));
     CHECK_STEP(usbd_device_set_code_triple(&dongle,USBD_SPEED_FS,0,0,0));
-    CHECK_STEP(usbd_device_set_bcd_device(&dongle,0x0102));
+    CHECK_STEP(usbd_device_set_bcd_device(&dongle,DONGLE_BCD));
     CHECK_STEP(usbd_add_configuration(&dongle,USBD_SPEED_FS,&fs));
     CHECK_STEP(usbd_register_class(&dongle,"hid_0",USBD_SPEED_FS,1));
     usbd_self_powered(&dongle,false);
@@ -183,9 +196,13 @@ static bool online(void){
     return atomic_get(&enabled)&&atomic_get(&configuration)&&atomic_get(&ready)&&!atomic_get(&fault)&&!usbd_is_suspended(&dongle);
 }
 int main(void) {
-    printk("[DONGLE] v0.1.2 195D:9001 vendor diagnostic only; GRTC=LFLPRC; RF enabled=%d\n",IS_ENABLED(CONFIG_ESB));
+    dongle_boot_stage=0xd0610001u;
+    printk("[DONGLE] " DONGLE_VERSION " 195D:9001 vendor diagnostic only; timer=" TIMER_NAME "; RF enabled=%d\n",IS_ENABLED(CONFIG_ESB));
+    dongle_boot_stage=0xd0610002u;
     int rc=nrf54lm20a_rf_selftest();printk("[RF_FRAME_SELFTEST] rc=%d\n",rc);if(rc)return rc;
-    rc=usb_start();if(rc){printk("[USB] init rc=%d\n",rc);return rc;}
+    dongle_boot_stage=0xd0610003u;
+    rc=usb_start();if(rc){dongle_boot_stage=0xd06100ffu;printk("[USB] init rc=%d\n",rc);return rc;}
+    dongle_boot_stage=0xd0610004u;
     atomic_val_t seen=atomic_get(&epoch); int64_t next_log=k_uptime_get()+3000;
     for(;;){
         atomic_val_t now=atomic_get(&epoch);
