@@ -61,6 +61,22 @@ static atomic_t pair_uncertain,pair_uncertain_since,pair_establish_retries;
 static atomic_t mtu_requested,mtu_inflight;
 static int64_t mtu_retry_at;
 static bool pair_failed_notice;
+/* The main loop must not launch a new identity while callbacks release
+ * the old HIDS/connection resources. Keep a short controller settle time
+ * after the callback or explicit advertising stop, without blocking. */
+static atomic_t conn_transition,conn_transition_at;
+static uint32_t adv_started_at;
+static unsigned int adv_refreshes;
+static void transition_end(void)
+{
+    atomic_set(&conn_transition_at,(atomic_val_t)k_uptime_get_32());
+    atomic_dec(&conn_transition);
+}
+static bool handoff_ready(void)
+{
+    return wl_ch_handoff_ready(atomic_get(&conn_transition)!=0,
+        (uint32_t)atomic_get(&conn_transition_at),k_uptime_get_32());
+}
 static void retry_schedule(void)
 {
     uint32_t delay=wl_ch_retry_ms(retry_failures);
@@ -87,7 +103,7 @@ static void connection_security_failed(void)
  * Wait briefly for its actual disconnect reason; all definite errors abort. */
 static void security_error(struct bt_conn *c,enum bt_security_err err)
 {
-    if(err==BT_SECURITY_ERR_UNSPECIFIED&&atomic_get(&pairing)){
+    if(err==BT_SECURITY_ERR_UNSPECIFIED){
         if(!atomic_get(&pair_uncertain)){
             atomic_set(&pair_uncertain_since,(atomic_val_t)k_uptime_get_32());
             atomic_set(&pair_uncertain,1);
@@ -440,10 +456,16 @@ static int hid_init(void)
 }
 static void connected(struct bt_conn *c,uint8_t err)
 {
+    atomic_inc(&conn_transition);
     atomic_clear(&advertising);
-    if(err){atomic_set(&link_failed,1);printk("[BT] CONNECT_FAIL rc=%u\n",(unsigned)err);return;}
+    if(err){
+        atomic_set(&link_failed,1);printk("[BT] CONNECT_FAIL rc=%u\n",(unsigned)err);
+        transition_end();return;
+    }
     if(!selected_peer(c)||bt_hids_connected(&wl_hids,c)){
-        (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);return;
+        (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        atomic_set(&link_failed,1);
+        transition_end();return;
     }
     atomic_clear(&secured);atomic_clear(&suspended);
     atomic_clear(&boot);atomic_clear(&leds);
@@ -459,18 +481,26 @@ static void connected(struct bt_conn *c,uint8_t err)
         printk("[BT] SECURITY_REQUEST rc=%d\n",rc);
         (void)bt_conn_disconnect(c,BT_HCI_ERR_REMOTE_USER_TERM_CONN);
     }
+    transition_end();
 }
 static void disconnected(struct bt_conn *c,uint8_t reason)
 {
+    atomic_inc(&conn_transition);
     printk("[BT] DISCONNECT reason=0x%02x\n",(unsigned)reason);
     struct bt_conn *old=NULL;
     k_spinlock_key_t k=k_spin_lock(&lock);
     if(peer==c){
-        if(atomic_set(&pair_uncertain,0)&&atomic_get(&pairing)){
-            if(wl_ch_pair_establish_retry(true,reason==BT_HCI_ERR_CONN_FAIL_TO_ESTAB,
-                (unsigned int)atomic_get(&pair_establish_retries))){
-                atomic_inc(&pair_establish_retries);atomic_set(&link_failed,1);
-            }else connection_security_failed();
+        if(atomic_set(&pair_uncertain,0)){
+            if(atomic_get(&pairing)){
+                if(wl_ch_pair_establish_retry(true,reason==BT_HCI_ERR_CONN_FAIL_TO_ESTAB,
+                    (unsigned int)atomic_get(&pair_establish_retries))){
+                    atomic_inc(&pair_establish_retries);atomic_set(&link_failed,1);
+                }else connection_security_failed();
+            }else{
+                /* Reconnect: keep the bond, and retry only through the
+                 * same selected identity's filtered advertising path. */
+                atomic_set(&link_failed,1);
+            }
         }
         old=peer;peer=NULL;atomic_clear(&secured);
         atomic_clear(&leds);atomic_inc(&link_epoch);}
@@ -480,6 +510,7 @@ static void disconnected(struct bt_conn *c,uint8_t reason)
             printk("[BT] PAIR_LINK_RETRY count=%u\n",(unsigned)atomic_get(&pair_establish_retries));
         (void)bt_hids_disconnected(&wl_hids,c);bt_conn_unref(old);
     }
+    transition_end();
 }
 static void cfg_param_updated(struct bt_conn *c,uint16_t interval,uint16_t latency,uint16_t timeout)
 {
@@ -619,6 +650,7 @@ static int start_adv(uint8_t id,bool pair)
     if(!id||id>BT_CHANNELS)return -EINVAL;
     if(!bt_settings_shared_healthy())return -EIO;
     atomic_set(&selected_id,id);
+    if(!handoff_ready())return -EAGAIN;
     int rc=bt_le_filter_accept_list_clear();
     struct bond_list b={0};
     if(!rc&&!pair)bt_foreach_bond(id,bond_entry,&b);
@@ -636,16 +668,22 @@ static int start_adv(uint8_t id,bool pair)
     const struct bt_data sd[]={BT_DATA(BT_DATA_NAME_COMPLETE,channel_name,(size_t)n)};
     atomic_set(&selected_id,id);
     bt_set_bondable(pair);
+    adv_started_at=k_uptime_get_32();
     atomic_set(&advertising,1);
     rc=bt_le_adv_start(&param,ad,ARRAY_SIZE(ad),sd,ARRAY_SIZE(sd));
     if(rc)atomic_clear(&advertising);
+    if(!pair)printk("[BT] ADV_FILTER BT%u peers=%u rc=%d refresh=%u\n",
+        (unsigned)id,b.count,rc,adv_refreshes);
     return rc;
 }
 static void stop_adv(void)
 {
     if(atomic_get(&advertising)){
         int rc=bt_le_adv_stop();
-        if(!rc||rc==-EALREADY)atomic_clear(&advertising);
+        if(!rc||rc==-EALREADY){
+            atomic_set(&conn_transition_at,(atomic_val_t)k_uptime_get_32());
+            atomic_clear(&advertising);
+        }
     }
 }
 int wireless_ble_factory_reset(void)
@@ -660,7 +698,7 @@ int wireless_ble_factory_reset(void)
     atomic_set(&selected_id,0);requested_channel=0;resume_channel=0;
     atomic_clear(&pair_abort);atomic_clear(&link_failed);atomic_clear(&link_secure_event);
     atomic_clear(&pair_uncertain);atomic_clear(&pair_establish_retries);
-    pair_failed_notice=false;retry_failures=0;
+    pair_failed_notice=false;retry_failures=0;adv_refreshes=0;
     int rc=0;
     for(uint8_t id=1;id<=BT_CHANNELS;++id){
         int err=bt_unpair(id,NULL);
@@ -778,7 +816,7 @@ void wireless_ble_enable(bool on)
     if(on)requested_channel=dfu_ble_trial_slot()?dfu_ble_trial_slot()-1u:resume_channel;
     atomic_clear(&pair_abort);atomic_clear(&link_failed);atomic_clear(&link_secure_event);
     atomic_clear(&pair_uncertain);atomic_clear(&pair_establish_retries);
-    pair_failed_notice=false;retry_failures=0;retry_at=0;
+    pair_failed_notice=false;retry_failures=0;retry_at=0;adv_refreshes=0;
     if(on)printk("[BT] RESUME_SLOT BT%u\n",requested_channel+1u);
     if(!on){atomic_clear(&pairing);atomic_set(&paired_channel,-1);}
 }
@@ -798,7 +836,7 @@ void wireless_ble_request(enum wl_ch_event e,uint8_t channel)
     atomic_clear(&secured);atomic_clear(&pairing);atomic_set(&paired_channel,-1);
     atomic_clear(&pair_abort);atomic_clear(&link_failed);atomic_clear(&link_secure_event);
     atomic_clear(&pair_uncertain);atomic_clear(&pair_establish_retries);
-    pair_failed_notice=false;retry_failures=0;
+    pair_failed_notice=false;retry_failures=0;adv_refreshes=0;
     atomic_inc(&link_epoch);
 }
 void wireless_ble_service(void)
@@ -826,7 +864,7 @@ void wireless_ble_service(void)
         pair_failed_notice=true;
     }
     bool failed=atomic_set(&link_failed,0)!=0;
-    if(atomic_set(&link_secure_event,0)&&!failed)retry_failures=0;
+    if(atomic_set(&link_secure_event,0)&&!failed){retry_failures=0;adv_refreshes=0;}
     if(failed&&!pending)retry_schedule();
     if(pending){
         stop_adv();
@@ -839,6 +877,7 @@ void wireless_ble_service(void)
             }
             bt_conn_unref(c);return;
         }
+        if(!handoff_ready())return;
         pending=false;disconnect_requested=false;
         atomic_clear(&leds);atomic_set(&selected_id,0);
         bt_set_bondable(false);
@@ -908,10 +947,26 @@ void wireless_ble_service(void)
         }
         return;
     }
-    /* Retry a failed connection in the same explicit pairing window only.
-     * Do not regenerate the identity. The channel policy cancels at timeout. */
-    if(!atomic_get(&enabled)||atomic_get(&advertising)||
-       !atomic_get(&selected_id)||k_uptime_get()<retry_at)return;
+    /* A successful adv_start does not prove the host can reconnect.
+     * Reapply the selected identity's accept/resolving-list configuration
+     * at most twice, never open pairing or modify any bond. */
+    bool active=atomic_get(&enabled)&&atomic_get(&selected_id);
+    bool adv=atomic_get(&advertising);
+    if(wl_ch_adv_refresh_due(active,adv,awaiting_pair||atomic_get(&pairing),
+        dfu_usb_locked()||dfu_ble_trial_slot(),adv_refreshes,adv_started_at,k_uptime_get_32())
+        &&handoff_ready()&&k_uptime_get()>=retry_at){
+        struct bt_conn *c=peer_get();
+        if(c){bt_conn_unref(c);return;}
+        stop_adv();
+        if(!atomic_get(&advertising)){
+            ++adv_refreshes;
+            retry_at=k_uptime_get()+WL_CH_HANDOFF_MS;
+            printk("[BT] ADV_REFRESH BT%d attempt=%u\n",(int)atomic_get(&selected_id),adv_refreshes);
+        }else retry_at=k_uptime_get()+1000;
+        return;
+    }
+    /* Retry in the same identity; only explicit pairing may advertise open. */
+    if(!active||adv||!handoff_ready()||k_uptime_get()<retry_at)return;
     bool pair=awaiting_pair&&atomic_get(&pairing);
     if(awaiting_pair&&!pair)return; /* bond persistence in progress */
     struct bt_conn *c=peer_get();
