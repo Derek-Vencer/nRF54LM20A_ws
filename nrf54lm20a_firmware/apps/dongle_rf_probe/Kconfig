@@ -1,0 +1,21 @@
+# Application-local options; never edit the SDK Kconfig.
+mainmenu "Claudia T1 Dongle RF Probe"
+
+source "Kconfig.zephyr"
+
+config DONGLE_TEST2_IDLE_BYPASS
+	bool "Test2: bypass ARM CPU idle sleep (diagnostic only)"
+	depends on CORTEX_M_SYSTICK
+	select ARM_ON_ENTER_CPU_IDLE_HOOK
+	help
+	  Select the hidden Zephyr ARM idle hook via an app-local option.
+	  Default off; enable only for the explicit Test2 bypass profile.
+
+config DONGLE_TEST3_IDLE_BYPASS
+	bool "Test3 Fix1: bypass ARM CPU WFI/WFE (diagnostic only)"
+	depends on NRF_GRTC_TIMER && NRF_GRTC_TIMER_SOURCE_SYSTEM_LFCLK
+	select ARM_ON_ENTER_CPU_IDLE_HOOK
+	help
+	  Keep native GRTC and system LFCLK configuration. Skip CPU idle
+	  instructions through the Zephyr hook, without changing LFCLK ready
+	  checks, interrupt restore, or clock registers. Bench-only.

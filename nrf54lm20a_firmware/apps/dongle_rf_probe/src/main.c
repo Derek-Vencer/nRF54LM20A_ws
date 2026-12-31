@@ -9,17 +9,66 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/usb/usbd.h>
 #include <zephyr/usb/class/usbd_hid.h>
+#if defined(CONFIG_CORTEX_M_SYSTICK) || defined(DONGLE_TEST3_VARIANT)
+#include <zephyr/drivers/hwinfo.h>
+#if defined(DONGLE_TEST3_VARIANT)
+#include <zephyr/init.h>
+#endif
+#if defined(DONGLE_TEST2_BYPASS) || defined(DONGLE_TEST3_BYPASS)
+#include <zephyr/arch/arm/misc.h>
+#endif
+#endif
 #if defined(CONFIG_ESB)
 #include <esb.h>
 #endif
 #include "rf_frame.h"
 #include "rf_status.h"
-#if defined(CONFIG_CORTEX_M_SYSTICK)
+#if defined(DONGLE_TEST3_VARIANT)
+#if !defined(CONFIG_NRF_GRTC_TIMER) || !defined(CONFIG_NRF_GRTC_START_SYSCOUNTER) || defined(CONFIG_CORTEX_M_SYSTICK)
+#error "Test3/Test4 require native GRTC"
+#endif
+#if defined(DONGLE_TEST4_VARIANT)
+#if !defined(CONFIG_ESB) || !defined(CONFIG_ESB_CLOCK_INIT) || defined(CONFIG_ARM_ON_ENTER_CPU_IDLE_HOOK)
+#error "Test4 requires ESB and normal idle"
+#endif
+#define DIAG_TEST_NUMBER 4u
+#elif defined(CONFIG_ESB)
+#error "Test3 RF must be off"
+#else
+#define DIAG_TEST_NUMBER 3u
+#endif
+#if defined(DONGLE_TEST3_BYPASS)
+#if !defined(CONFIG_DONGLE_TEST3_IDLE_BYPASS) || !defined(CONFIG_ARM_ON_ENTER_CPU_IDLE_HOOK) || !defined(CONFIG_NRF_GRTC_TIMER_SOURCE_SYSTEM_LFCLK)
+#error "Test3 Fix1 requires SYSTEM_LFCLK and ARM idle bypass"
+#endif
+#elif defined(CONFIG_ARM_ON_ENTER_CPU_IDLE_HOOK)
+#error "Test3 control must retain normal WFI/WFE"
+#endif
+#define DONGLE_VERSION "v0.1.4"
+#define DONGLE_BCD 0x0104
+#if defined(CONFIG_NRF_GRTC_TIMER_SOURCE_LFXO)
+#define TIMER_NAME "GRTC/LFXO"
+#elif defined(CONFIG_NRF_GRTC_TIMER_SOURCE_SYSTEM_LFCLK)
+#if defined(DONGLE_TEST3_RC)
+#if !defined(CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC) || defined(CONFIG_CLOCK_CONTROL_NRF_K32SRC_XTAL)
+#error "Test3 Fix2/Fix3 require system LFCLK RC provider"
+#endif
+#define TIMER_NAME "GRTC/SYSTEM_LFCLK/RC"
+#else
+#define TIMER_NAME "GRTC/SYSTEM_LFCLK"
+#endif
+#else
+#error "Invalid Test3 GRTC clock source"
+#endif
+#elif defined(CONFIG_CORTEX_M_SYSTICK)
 #if defined(CONFIG_ESB) || defined(CONFIG_NRF_GRTC_TIMER) || defined(CONFIG_NRF_GRTC_START_SYSCOUNTER)
 #error "SysTick diagnostic must be USB only, without GRTC driver"
 #endif
-#define DONGLE_VERSION "v0.1.3"
-#define DONGLE_BCD 0x0103
+#if !defined(CONFIG_HWINFO)
+#error "v0.1.4 Test1 requires CONFIG_HWINFO"
+#endif
+#define DONGLE_VERSION "v0.1.4"
+#define DONGLE_BCD 0x0104
 #define TIMER_NAME "SysTick"
 #else
 #if !defined(CONFIG_NRF_GRTC_TIMER_SOURCE_LFLPRC)
@@ -30,6 +79,29 @@
 #define TIMER_NAME "GRTC/LFLPRC"
 #endif
 volatile uint32_t dongle_boot_stage;
+#if defined(DONGLE_TEST3_VARIANT)
+/* RAM-only boot phase breadcrumbs; no timer, logging or peripheral access.
+ * Actual ordering relative to the GRTC driver is determined by the ELF. */
+volatile uint32_t dongle_grtc_boot_stage;
+static int dongle_grtc_early(void)
+{
+    dongle_grtc_boot_stage=0xd0630001u;
+    return 0;
+}
+SYS_INIT(dongle_grtc_early, EARLY, 0);
+static int dongle_grtc_pre1(void)
+{
+    dongle_grtc_boot_stage=0xd0630002u;
+    return 0;
+}
+SYS_INIT(dongle_grtc_pre1, PRE_KERNEL_1, 0);
+static int dongle_grtc_pre2(void)
+{
+    dongle_grtc_boot_stage=0xd0630003u;
+    return 0;
+}
+SYS_INIT(dongle_grtc_pre2, PRE_KERNEL_2, 99);
+#endif
 #define WINDOW_MS 30000
 #define LAB_CHANNEL 40u
 USBD_DEVICE_DEFINE(dongle, DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)), 0x195d, 0x9001);
@@ -45,6 +117,106 @@ static const uint8_t desc[] = {
 };
 UDC_STATIC_BUF_DEFINE(tx, RF_STATUS_SIZE);
 static atomic_t ready, epoch, busy, fault, enabled, configuration;
+#if defined(CONFIG_CORTEX_M_SYSTICK) || defined(DONGLE_TEST3_VARIANT)
+/* Per-boot diagnostics only; no retained RAM or flash writes. USB reset is
+ * distinct from MCU reset. Uptime is relative to kernel start, not plug-in. */
+atomic_t dongle_usb_enable_stage; /* 0=not attempted, 1=in enable, 2=returned */
+static atomic_t diag_vbus_ready, diag_vbus_removed, diag_enable_enter;
+static atomic_t diag_enable_return, diag_enable_skip, diag_usb_reset;
+static atomic_t diag_config, diag_deconfig, diag_hid_on, diag_hid_off;
+static atomic_t diag_suspend, diag_resume, diag_stack_error;
+#define DCOUNT(c) ((void)atomic_inc(&diag_##c))
+#define DTRACE(fmt, ...) printk("[USB_DIAG] t=%u " fmt "\n", \
+    (unsigned)k_uptime_get_32(), ##__VA_ARGS__)
+#define DSTAGE(n) ((void)atomic_set(&dongle_usb_enable_stage, (n)))
+#define DGET(c) ((int)atomic_get(&diag_##c))
+#define DIAG_PERIOD_MS 1000
+#if defined(DONGLE_TEST2_VARIANT) || defined(DONGLE_TEST3_VARIANT)
+static uint32_t diag_reset_raw, diag_reset_mask;
+static int diag_reset_rc, diag_reset_mask_rc;
+#endif
+#if defined(DONGLE_TEST2_BYPASS) || defined(DONGLE_TEST3_BYPASS)
+#if !defined(CONFIG_ARM_ON_ENTER_CPU_IDLE_HOOK)
+#error "Diagnostic idle bypass requires the ARM CPU Idle Hook"
+#endif
+/* Single, lock-free counter for debugger inspection; may wrap. This hook runs
+ * with interrupts potentially masked, so do not log, sleep, lock, or change IRQs. */
+uint32_t dongle_idle_bypass_count;
+_Static_assert(__atomic_always_lock_free(sizeof(uint32_t), 0), "Diagnostic hook needs lock-free atomic counter");
+bool z_arm_on_enter_cpu_idle(void)
+{
+    (void)__atomic_fetch_add(&dongle_idle_bypass_count, 1u, __ATOMIC_RELAXED);
+    return false; /* Zephyr ARM Idle Hook: skip WFI/WFE, preserve IRQ restore. */
+}
+#endif
+#if defined(DONGLE_TEST2_VARIANT)
+#if defined(DONGLE_TEST2_BYPASS)
+#define TEST2_MODE "WFI_BYPASS"
+#define TEST2_BYPASS_COUNT() __atomic_load_n(&dongle_idle_bypass_count, __ATOMIC_RELAXED)
+#else
+#define TEST2_MODE "WFI_CONTROL"
+#define TEST2_BYPASS_COUNT() 0u
+#endif
+#endif
+#if defined(DONGLE_TEST3_VARIANT)
+#if defined(DONGLE_TEST3_BYPASS)
+#define TEST3_MODE "WFI_WFE_BYPASS"
+#define TEST3_BYPASS_COUNT() __atomic_load_n(&dongle_idle_bypass_count, __ATOMIC_RELAXED)
+#else
+#define TEST3_MODE "NORMAL"
+#define TEST3_BYPASS_COUNT() 0u
+#endif
+#endif
+static void reset_diagnostics(void)
+{
+    uint32_t cause=0, supported=0;
+    int rc=hwinfo_get_reset_cause(&cause);
+    int src=hwinfo_get_supported_reset_cause(&supported);
+#if defined(DONGLE_TEST2_VARIANT) || defined(DONGLE_TEST3_VARIANT)
+    diag_reset_raw=cause;diag_reset_mask=supported;diag_reset_rc=rc;diag_reset_mask_rc=src;
+#endif
+    printk("[MCU_RESET] t=%u read_rc=%d raw=0x%08x supported_rc=%d mask=0x%08x\n",
+           (unsigned)k_uptime_get_32(),rc,(unsigned)cause,src,(unsigned)supported);
+    if (!rc && !src) {
+        uint32_t c=cause & supported;
+        printk("[MCU_RESET] PIN=%u SOFTWARE=%u BROWNOUT=%u POR=%u WATCHDOG=%u DEBUG=%u LOCKUP=%u LOW_POWER_WAKE=%u\n",
+               (unsigned)!!(c&RESET_PIN),(unsigned)!!(c&RESET_SOFTWARE),
+               (unsigned)!!(c&RESET_BROWNOUT),(unsigned)!!(c&RESET_POR),
+               (unsigned)!!(c&RESET_WATCHDOG),(unsigned)!!(c&RESET_DEBUG),
+               (unsigned)!!(c&RESET_CPU_LOCKUP),(unsigned)!!(c&RESET_LOW_POWER_WAKE));
+    }
+    /* Reset causes can be sticky. Clear only after a successful read so the
+     * next boot can be distinguished; report unsupported/failed clear. */
+    if (!rc) {
+        int crc=hwinfo_clear_reset_cause();
+        printk("[MCU_RESET] clear_rc=%d (status only, no reset requested)\n",crc);
+    }
+}
+static void diag_snapshot(void)
+{
+#if defined(DONGLE_TEST2_VARIANT)
+    DTRACE("ALIVE test=2 mode=%s idle_bypass_count=%u",TEST2_MODE,(unsigned)TEST2_BYPASS_COUNT());
+#elif defined(DONGLE_TEST3_VARIANT)
+    DTRACE("ALIVE test=%u timer=%s idle=%s idle_bypass_count=%u cycles=%u",DIAG_TEST_NUMBER,TIMER_NAME,TEST3_MODE,(unsigned)TEST3_BYPASS_COUNT(),(unsigned)k_cycle_get_32());
+#endif
+#if defined(DONGLE_TEST2_VARIANT) || defined(DONGLE_TEST3_VARIANT)
+    DTRACE("BOOT_RESET read_rc=%d raw=0x%08x supported_rc=%d mask=0x%08x",diag_reset_rc,(unsigned)diag_reset_raw,diag_reset_mask_rc,(unsigned)diag_reset_mask);
+#endif
+    DTRACE("COUNTERS vbus_ready=%d vbus_removed=%d enable_enter=%d enable_return=%d enable_skip=%d enable_stage=%d",
+           DGET(vbus_ready),DGET(vbus_removed),DGET(enable_enter),DGET(enable_return),
+           DGET(enable_skip),(int)atomic_get(&dongle_usb_enable_stage));
+    DTRACE("EVENTS usb_reset=%d cfg=%d deconfig=%d hid_on=%d hid_off=%d suspend=%d resume=%d stack_error=%d",
+           DGET(usb_reset),DGET(config),DGET(deconfig),DGET(hid_on),
+           DGET(hid_off),DGET(suspend),DGET(resume),DGET(stack_error));
+}
+#else
+#define DCOUNT(c) ((void)0)
+#define DTRACE(...) ((void)0)
+#define DSTAGE(n) ((void)0)
+#define DIAG_PERIOD_MS 3000
+static inline void reset_diagnostics(void) {}
+static inline void diag_snapshot(void) {}
+#endif
 static struct k_spinlock lock;
 static int queued = -1;
 static atomic_val_t queued_epoch;
@@ -57,7 +229,10 @@ static struct nrf54lm20a_rf_tracker tracker;
 
 static void iface(const struct device *d, bool on) {
     ARG_UNUSED(d);
-    atomic_set(&ready,on); atomic_inc(&epoch); printk("[USB] HID ready=%d\n",on);
+    atomic_set(&ready,on); atomic_inc(&epoch);
+    if(on){DCOUNT(hid_on);}else{DCOUNT(hid_off);}
+    DTRACE("HID_READY on=%d",on);
+    printk("[USB] HID ready=%d\n",on);
 }
 static void done(const struct device *d, const uint8_t *const p) {
     ARG_UNUSED(d);
@@ -91,33 +266,48 @@ static void usb_msg(struct usbd_context *const ctx,const struct usbd_msg *const 
     int rc=0;
     switch(msg->type){
     case USBD_MSG_VBUS_READY:
-        atomic_inc(&epoch);printk("[USB] VBUS_READY\n");
+        atomic_inc(&epoch);DCOUNT(vbus_ready);
+        DTRACE("VBUS_READY enabled=%d fault=%d",(int)atomic_get(&enabled),(int)atomic_get(&fault));
+        printk("[USB] VBUS_READY\n");
         if(!atomic_get(&fault)&&!atomic_get(&enabled)){
+            DCOUNT(enable_enter);DSTAGE(1);DTRACE("ENABLE_ENTER");
             rc=usbd_enable(ctx);
+            DCOUNT(enable_return);DSTAGE(2);DTRACE("ENABLE_RETURN raw_rc=%d",rc);
             if(!rc||rc==-EALREADY){atomic_set(&enabled,1);rc=0;printk("[USB] enabled; awaiting host reset\n");}
+        }else{
+            DCOUNT(enable_skip);DTRACE("ENABLE_SKIP enabled=%d fault=%d",(int)atomic_get(&enabled),(int)atomic_get(&fault));
         }
         break;
     case USBD_MSG_VBUS_REMOVED:
         atomic_clear(&ready);atomic_clear(&configuration);atomic_inc(&epoch);
+        DCOUNT(vbus_removed);DTRACE("VBUS_REMOVED enabled=%d",(int)atomic_get(&enabled));
         printk("[USB] VBUS_REMOVED\n");
         if(atomic_cas(&enabled,1,0)){rc=usbd_disable(ctx);if(rc==-EALREADY)rc=0;}
         break;
     case USBD_MSG_CONFIGURATION:
         atomic_set(&configuration,msg->status);atomic_inc(&epoch);
+        if(msg->status>0){DCOUNT(config);}else{DCOUNT(deconfig);}
+        DTRACE("CONFIGURATION status=%d speed=%s",msg->status,usbd_bus_speed(ctx)==USBD_SPEED_HS?"HS":"FS");
         printk("[USB] CONFIGURATION=%d speed=%s\n",msg->status,usbd_bus_speed(ctx)==USBD_SPEED_HS?"HS":"FS");break;
     case USBD_MSG_RESET:
-        atomic_clear(&configuration);atomic_inc(&epoch);printk("[USB] RESET\n");break;
+        atomic_clear(&configuration);atomic_inc(&epoch);DCOUNT(usb_reset);
+        DTRACE("HOST_USB_RESET speed=%s",usbd_bus_speed(ctx)==USBD_SPEED_HS?"HS":"FS");
+        printk("[USB] RESET\n");break;
     case USBD_MSG_SUSPEND:
     case USBD_MSG_RESUME:
-        atomic_inc(&epoch);printk("[USB] %s\n",msg->type==USBD_MSG_SUSPEND?"SUSPEND":"RESUME");break;
+        atomic_inc(&epoch);
+        if(msg->type==USBD_MSG_SUSPEND){DCOUNT(suspend);}else{DCOUNT(resume);}
+        DTRACE("%s",msg->type==USBD_MSG_SUSPEND?"SUSPEND":"RESUME");
+        printk("[USB] %s\n",msg->type==USBD_MSG_SUSPEND?"SUSPEND":"RESUME");break;
     case USBD_MSG_UDC_ERROR: case USBD_MSG_STACK_ERROR:
         atomic_set(&fault,1);atomic_inc(&epoch);
+        DCOUNT(stack_error);DTRACE("STACK_ERROR type=%d status=%d",(int)msg->type,msg->status);
         printk("[USB] ERROR type=%d status=%d\n",(int)msg->type,msg->status);break;
     default:break;
     }
     if(rc){atomic_set(&fault,1);atomic_inc(&epoch);printk("[USB] VBUS operation rc=%d\n",rc);}
 }
-#define CHECK_STEP(expr) do { int result=(expr); printk("[USB] " #expr " => %d\n",result); if(result)return result; } while(0)
+#define CHECK_STEP(expr) do { DTRACE("INIT_ENTER %s",#expr); int result=(expr); DTRACE("INIT_RETURN %s rc=%d",#expr,result); printk("[USB] " #expr " => %d\n",result); if(result)return result; } while(0)
 static int usb_start(void) {
     const struct device *udc=DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0));
     printk("[USB] UDC ready=%d HID ready=%d\n",device_is_ready(udc),device_is_ready(hid));
@@ -140,8 +330,15 @@ static int usb_start(void) {
 }
 #if defined(CONFIG_ESB)
 static void event(const struct esb_evt *e){ARG_UNUSED(e);}
+#if defined(DONGLE_TEST4_VARIANT)
+volatile uint32_t dongle_rf_stage; /* 1=init entered, 2=init returned, 3=address configured, 4=RX started, 5=stopped, FF=failed */
+volatile int32_t dongle_rf_last_rc;
+#endif
 static void stop(void) {
     if(active){(void)esb_stop_rx();esb_disable();active=false;
+#if defined(DONGLE_TEST4_VARIANT)
+        dongle_rf_stage=5u;
+#endif
         printk("[RF] STOP rx=%u\n",(unsigned)status.rx);}
     status.flags &= ~(RF_STATUS_ACTIVE|RF_STATUS_RSSI_VALID);
     status.rssi_dbm=0;status.rx_age_ms=RF_STATUS_AGE_UNKNOWN;
@@ -155,13 +352,29 @@ static int start(void) {
     cfg.mode=ESB_MODE_PRX;cfg.protocol=ESB_PROTOCOL_ESB_DPL;
     cfg.bitrate=ESB_BITRATE_2MBPS;cfg.crc=ESB_CRC_16BIT;
     cfg.tx_output_power=0;cfg.selective_auto_ack=false;cfg.event_handler=event;
+#if defined(DONGLE_TEST4_VARIANT)
+    dongle_rf_stage=1u;dongle_rf_last_rc=0;
+    DTRACE("RF_INIT_ENTER");
+#endif
     int rc=esb_init(&cfg);
+#if defined(DONGLE_TEST4_VARIANT)
+    dongle_rf_last_rc=rc;dongle_rf_stage=rc?0xffu:2u;
+    DTRACE("RF_INIT_RETURN rc=%d",rc);
+#endif
     if(rc)return rc;
     rc=esb_set_address_length(5);
     if(!rc)rc=esb_set_base_address_0(base);
     if(!rc)rc=esb_set_prefixes(prefix,1);
     if(!rc)rc=esb_set_rf_channel(LAB_CHANNEL);
+
+#if defined(DONGLE_TEST4_VARIANT)
+    if(!rc){dongle_rf_stage=3u;DTRACE("RF_RX_ENTER");}
+#endif
     if(!rc)rc=esb_start_rx();
+#if defined(DONGLE_TEST4_VARIANT)
+    dongle_rf_last_rc=rc;dongle_rf_stage=rc?0xffu:4u;
+    DTRACE("RF_RX_RETURN rc=%d",rc);
+#endif
     if(rc){esb_disable();return rc;}
     active=true;deadline=k_uptime_get()+WINDOW_MS;
     status.flags=RF_STATUS_CHANNEL_VALID|RF_STATUS_ACTIVE|RF_STATUS_COUNTERS_VALID;
@@ -196,14 +409,25 @@ static bool online(void){
     return atomic_get(&enabled)&&atomic_get(&configuration)&&atomic_get(&ready)&&!atomic_get(&fault)&&!usbd_is_suspended(&dongle);
 }
 int main(void) {
+#if defined(DONGLE_TEST3_VARIANT)
+    dongle_grtc_boot_stage=0xd0630004u;
+#endif
     dongle_boot_stage=0xd0610001u;
+    DTRACE("MAIN_ENTER stage=0x%08x",(unsigned)dongle_boot_stage);
+    reset_diagnostics();
+#if defined(DONGLE_TEST2_VARIANT)
+    DTRACE("TEST2 mode=%s rtt_up=16384 usb_id=195D:9001 descriptor=v0.1.4",TEST2_MODE);
+#elif defined(DONGLE_TEST3_VARIANT)
+    DTRACE("TEST%u timer=%s idle=%s systick=off rtt_up=16384",DIAG_TEST_NUMBER,TIMER_NAME,TEST3_MODE);
+#endif
     printk("[DONGLE] " DONGLE_VERSION " 195D:9001 vendor diagnostic only; timer=" TIMER_NAME "; RF enabled=%d\n",IS_ENABLED(CONFIG_ESB));
     dongle_boot_stage=0xd0610002u;
     int rc=nrf54lm20a_rf_selftest();printk("[RF_FRAME_SELFTEST] rc=%d\n",rc);if(rc)return rc;
     dongle_boot_stage=0xd0610003u;
     rc=usb_start();if(rc){dongle_boot_stage=0xd06100ffu;printk("[USB] init rc=%d\n",rc);return rc;}
     dongle_boot_stage=0xd0610004u;
-    atomic_val_t seen=atomic_get(&epoch); int64_t next_log=k_uptime_get()+3000;
+    DTRACE("USB_INIT_DONE stage=0x%08x",(unsigned)dongle_boot_stage);
+    atomic_val_t seen=atomic_get(&epoch); int64_t next_log=k_uptime_get()+DIAG_PERIOD_MS;
     for(;;){
         atomic_val_t now=atomic_get(&epoch);
         if(now!=seen||!online()||(active&&k_uptime_get()>=deadline)){stop();seen=now;}
@@ -223,7 +447,11 @@ int main(void) {
                 if(hid_device_submit_report(hid,32,tx))atomic_clear(&busy);
             }
         }
-        if(k_uptime_get()>=next_log){printk("[USB] state enabled=%d configured=%d hid=%d fault=%d\n",(int)atomic_get(&enabled),(int)atomic_get(&configuration),(int)atomic_get(&ready),(int)atomic_get(&fault));next_log=k_uptime_get()+3000;}
+        if(k_uptime_get()>=next_log){printk("[USB] state enabled=%d configured=%d hid=%d fault=%d\n",(int)atomic_get(&enabled),(int)atomic_get(&configuration),(int)atomic_get(&ready),(int)atomic_get(&fault));diag_snapshot();
+#if defined(DONGLE_TEST4_VARIANT)
+            DTRACE("RF_STATE active=%u stage=%u rc=%d rx=%u",(unsigned)active,(unsigned)dongle_rf_stage,(int)dongle_rf_last_rc,(unsigned)status.rx);
+#endif
+            next_log=k_uptime_get()+DIAG_PERIOD_MS;}
         k_sleep(K_MSEC(1));
     }
 }
