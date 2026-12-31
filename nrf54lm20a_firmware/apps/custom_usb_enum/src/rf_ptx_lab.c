@@ -1,0 +1,188 @@
+/* USB-only engineering PTX. Never sends physical key reports. */
+#include "rf_ptx_lab.h"
+#include "rf_frame.h"
+#include <errno.h>
+#include <string.h>
+#include <esb.h>
+#include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
+#include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/printk.h>
+#include <zephyr/sys/util.h>
+
+BUILD_ASSERT(IS_ENABLED(CONFIG_BT) && IS_ENABLED(CONFIG_ESB_MPSL_TIMESLOT));
+BUILD_ASSERT(CONFIG_ESB_MAX_PAYLOAD_LENGTH == NRF54LM20A_RF_FRAME_SIZE);
+#define CHANNEL 40u
+#define COUNT 1000u
+#define LEASE_MS 2500u
+#define LIMIT_MS 20000u
+#define PERIOD_MS 10
+#define TX_WAIT_MS 250
+enum { IDLE, QUEUED, RUNNING, DONE, STOPPED, ERROR };
+static struct k_spinlock guard;
+static struct {
+    bool allowed, cancel;
+    uint8_t state;
+    uint32_t lease, submitted, acked, failed, attempts;
+    int rc;
+} st;
+K_SEM_DEFINE(start_test, 0, 1);
+K_SEM_DEFINE(tx_done, 0, 1);
+static atomic_t tx_result, tx_attempts;
+
+void rf_ptx_link(bool allowed)
+{
+    k_spinlock_key_t key = k_spin_lock(&guard);
+    st.allowed = allowed;
+    if (!allowed && (st.state == QUEUED || st.state == RUNNING)) st.cancel = true;
+    k_spin_unlock(&guard,key);
+}
+
+static bool cancelled(void)
+{
+    k_spinlock_key_t key = k_spin_lock(&guard);
+    bool stop = st.cancel || !st.allowed ||
+        (uint32_t)(k_uptime_get_32() - st.lease) >= LEASE_MS;
+    if(stop) st.cancel=true;
+    k_spin_unlock(&guard,key);
+    return stop;
+}
+
+static void radio_event(const struct esb_evt *event)
+{
+    switch(event->evt_id) {
+    case ESB_EVENT_TX_SUCCESS:
+    case ESB_EVENT_TX_FAILED:
+        atomic_set(&tx_attempts,event->tx_attempts);
+        atomic_set(&tx_result,event->evt_id == ESB_EVENT_TX_SUCCESS ? 1 : -1);
+        k_sem_give(&tx_done);
+        break;
+    case ESB_EVENT_TIMESLOT_FAILED:
+        atomic_set(&tx_result,-2);
+        k_sem_give(&tx_done);
+        break;
+    default: break;
+    }
+}
+
+static int radio_init(void)
+{
+    const uint8_t base[4] = {0xd3,0x91,0x5a,0xb6};
+    const uint8_t prefix[] = {0xc7};
+    struct esb_config cfg = ESB_DEFAULT_CONFIG;
+    cfg.mode = ESB_MODE_PTX;
+    cfg.protocol = ESB_PROTOCOL_ESB_DPL;
+    cfg.bitrate = ESB_BITRATE_2MBPS;
+    cfg.crc = ESB_CRC_16BIT;
+    cfg.tx_output_power = 0;
+    cfg.retransmit_delay = 600;
+    cfg.retransmit_count = 3;
+    cfg.selective_auto_ack = false;
+    cfg.tx_mode = ESB_TXMODE_AUTO;
+    cfg.event_handler = radio_event;
+    int rc = esb_init(&cfg);
+    if (rc) return rc;
+    if (!(rc=esb_set_address_length(5)) &&
+        !(rc=esb_set_base_address_0(base)) &&
+        !(rc=esb_set_prefixes(prefix,ARRAY_SIZE(prefix))))
+        rc=esb_set_rf_channel(CHANNEL);
+    if(rc) esb_disable();
+    return rc;
+}
+
+static int run_test(void)
+{
+    if(cancelled()) return -ECANCELED;
+    int rc = nrf54lm20a_rf_selftest();
+    if(rc) return -EINVAL;
+    rc=radio_init();
+    if(rc) return rc;
+    int64_t begin=k_uptime_get();
+    struct esb_payload payload={.length=NRF54LM20A_RF_FRAME_SIZE,.pipe=0,.noack=0};
+    struct nrf54lm20a_rf_frame frame={0};
+    for(unsigned int i=0;i<COUNT;i++) {
+        if(cancelled()) {rc=-ECANCELED;break;}
+        if(k_uptime_get()-begin>=LIMIT_MS) {rc=-ETIMEDOUT;break;}
+        if(!esb_is_idle()) {rc=-EBUSY;break;}
+        frame.seq=(uint16_t)i;
+        rc=nrf54lm20a_rf_encode(&frame,payload.data);
+        if(rc) break;
+        k_sem_reset(&tx_done);
+        atomic_clear(&tx_result);
+        atomic_clear(&tx_attempts);
+        rc=esb_write_payload(&payload);
+        if(rc) break;
+        k_spinlock_key_t key=k_spin_lock(&guard);
+        st.submitted++;
+        k_spin_unlock(&guard,key);
+        rc=k_sem_take(&tx_done,K_MSEC(TX_WAIT_MS));
+        if(rc) {rc=-ETIMEDOUT;break;}
+        int result=atomic_get(&tx_result);
+        if(result!=1 && result!=-1) {rc=-EIO;break;}
+        key=k_spin_lock(&guard);
+        st.attempts+=(uint32_t)atomic_get(&tx_attempts);
+        if(result==1) st.acked++; else st.failed++;
+        k_spin_unlock(&guard,key);
+        if(result==-1) {rc=esb_flush_tx();if(rc) break;}
+        /* No catch-up burst, at most 100 submissions/sec. */
+        k_sleep(K_MSEC(PERIOD_MS));
+    }
+    esb_disable();
+    return rc;
+}
+
+static void worker(void *a,void *b,void *c)
+{
+    ARG_UNUSED(a);ARG_UNUSED(b);ARG_UNUSED(c);
+    for(;;) {
+        k_sem_take(&start_test,K_FOREVER);
+        k_spinlock_key_t key=k_spin_lock(&guard);
+        st.state=RUNNING;
+        k_spin_unlock(&guard,key);
+        int rc=run_test();
+        key=k_spin_lock(&guard);
+        st.rc=rc;
+        uint32_t sent=st.submitted, ack=st.acked, fail=st.failed, attempts=st.attempts;
+        st.state=rc==0?DONE:rc==-ECANCELED?STOPPED:ERROR;
+        k_spin_unlock(&guard,key);
+        printk("[RF_PTX_FINAL] submitted=%u ack=%u failed=%u attempts_raw_sum=%u rc=%d\n",
+               sent,ack,fail,attempts,rc);
+    }
+}
+K_THREAD_DEFINE(rf_ptx_worker,2048,worker,NULL,NULL,NULL,7,0,0);
+
+int rf_ptx_api(const uint8_t q[32],uint8_t out[32])
+{
+    if(q[4]>2) return -EINVAL;
+    for(unsigned int i=5;i<32;i++) if(q[i]) return -EINVAL;
+    bool start=false;
+    int command_rc=0;
+    memset(out,0,32);
+    memcpy(out,"PTS1",4);
+    k_spinlock_key_t key=k_spin_lock(&guard);
+    bool busy=st.state==QUEUED||st.state==RUNNING;
+    if(q[4]==1) {
+        if(busy) command_rc=-EBUSY;
+        else if(!st.allowed) command_rc=-EACCES;
+        else {
+            st.cancel=false;st.state=QUEUED;st.rc=0;
+            st.submitted=st.acked=st.failed=st.attempts=0;
+            st.lease=k_uptime_get_32();start=true;
+        }
+    } else if(q[4]==2) {
+        if(busy) st.cancel=true;
+    } else if(busy && !st.cancel && st.allowed) {
+        if((uint32_t)(k_uptime_get_32()-st.lease)>=LEASE_MS) st.cancel=true;
+        else st.lease=k_uptime_get_32();
+    }
+    out[4]=st.state;out[5]=st.allowed?1:0;out[6]=CHANNEL;out[7]=2;
+    sys_put_le32(st.submitted,out+8);
+    sys_put_le32(st.acked,out+12);
+    sys_put_le32(st.failed,out+16);
+    sys_put_le32(st.attempts,out+20);
+    sys_put_le32((uint32_t)st.rc,out+24);
+    sys_put_le32((uint32_t)command_rc,out+28);
+    k_spin_unlock(&guard,key);
+    if(start) k_sem_give(&start_test);
+    return 1;
+}

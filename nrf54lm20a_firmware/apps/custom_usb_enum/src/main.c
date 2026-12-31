@@ -22,6 +22,9 @@
 #endif
 #if NRF54LM20A_RAW_API
 #include "raw_api_hid.h"
+#ifdef NRF54LM20A_RF_PTX_LAB
+#include "rf_ptx_lab.h"
+#endif
 #ifndef NRF54LM20A_WIRELESS_DFU
 #include "raw_api.h"
 #endif
@@ -909,6 +912,11 @@ int main(void)
 #endif
 #endif
 #if NRF54LM20A_RAW_API
+#ifdef NRF54LM20A_RF_PTX_LAB
+        rf_ptx_link(keyboard_mode && !wireless_mode && !sw && vbus &&
+            dfu_lab_link_ok((uint32_t)current) &&
+            !dfu_usb_locked() && !dfu_usb_input_owned());
+#endif
         raw_api_hid_service(atomic_get(&enabled) && atomic_get(&ready) &&
             atomic_get(&configuration) && !atomic_get(&fault) && !usbd_is_suspended(&enum_usbd));
 #endif

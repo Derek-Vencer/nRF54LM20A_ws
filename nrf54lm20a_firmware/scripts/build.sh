@@ -13,6 +13,11 @@ case "$role" in
     JP_WIRE) sku=JP_WIRE; role=custom-usb-dfu-debug ;;
     JP_WIRELESS) sku=JP_WIRELESS; role=wireless-bsp ;;
 esac
+if [[ "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then
+    [[ "$sku" == JP_WIRELESS && "${NRF54LM20A_WIRELESS_CHANNEL_TEST_ENABLE:-0}" == 1 && "${NRF54LM20A_WIRELESS_FULL_TEST_ENABLE:-0}" == 1 && "${NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE:-0}" == 1 && "${NRF54LM20A_WIRELESS_RGB_TEST_ENABLE:-0}" == 1 ]] || { echo "PTX lab requires full JP_WIRELESS, input/RGB and BLE flags"; exit 2; }
+elif [[ "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" != 0 ]]; then
+    echo "NRF54LM20A_RF_PTX_TEST_ENABLE must be 0 or 1"; exit 2
+fi
 if [[ "$sku" != LEGACY ]]; then
     export NRF54LM20A_BUILD_SKU="$sku" NRF54LM20A_USB_DEBUG_LOG="${NRF54LM20A_USB_DEBUG_LOG:-1}"
 fi
@@ -124,6 +129,9 @@ case "$role" in
                 [[ "$wired_key" = /* && -f "$wired_key" && "$key" = /* && -f "$key" ]] || { echo "Invalid signing key path"; exit 2; }
                 python3 "$app/scripts/dfu_package.py" distinct "$wired_key" "$key"
                 dest="$out/JP_WIRELESS_GPIO_DEBUG"
+                if [[ "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then
+                    dest="$out/JP_WIRELESS_RF_PTX_DEBUG"
+                fi
                 mkdir -p "$dest-private"
                 export NRF54LM20A_DFU_PUBLIC_HEADER="$dest-private/dfu_public.h"
                 python3 "$app/scripts/dfu_package.py" public "$key" "$NRF54LM20A_DFU_PUBLIC_HEADER"

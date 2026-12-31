@@ -1,4 +1,7 @@
 #include "raw_api_hid.h"
+#ifdef NRF54LM20A_RF_PTX_LAB
+#include "rf_ptx_lab.h"
+#endif
 #ifdef NRF54LM20A_WIRELESS_DFU
 #include "dfu_usb.h"
 #define RAW_API_SIZE 32u
@@ -57,6 +60,9 @@ static uint32_t snapshot(bool *is_ready)
 }
 void raw_api_hid_invalidate(void)
 {
+#ifdef NRF54LM20A_RF_PTX_LAB
+    rf_ptx_link(false);
+#endif
     k_spinlock_key_t key=k_spin_lock(&lock);
     ++generation;head=count=0;
     k_spin_unlock(&lock,key);
@@ -64,6 +70,9 @@ void raw_api_hid_invalidate(void)
 static void iface(const struct device *d,bool active)
 {
     ARG_UNUSED(d);
+#ifdef NRF54LM20A_RF_PTX_LAB
+    if(!active)rf_ptx_link(false);
+#endif
     k_spinlock_key_t key=k_spin_lock(&lock);
     ++generation;head=count=0;ready=active;
     k_spin_unlock(&lock,key);
@@ -137,6 +146,10 @@ int raw_api_hid_register(void)
 }
 int raw_api_transport_dispatch(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE],bool ble)
 {
+#ifdef NRF54LM20A_RF_PTX_LAB
+    if(q&&out&&len==RAW_API_SIZE&&!memcmp(q,"RPT1",4))
+        return ble ? -ENOTSUP : rf_ptx_api(q,out);
+#endif
     if(!q||!out||len<2||len>RAW_API_SIZE||q[0]!=0xfau)return -EINVAL;
     if(ble&&q[1]>=0xd1u&&q[1]<=0xd8u)return -ENOTSUP;
 #if defined(NRF54LM20A_WIRELESS_CHANNELS) && NRF54LM20A_WIRELESS_CHANNELS
@@ -197,7 +210,12 @@ void raw_api_hid_service(bool active)
         if(pending_factory){atomic_inc(&fr_lost);printk("[FACTORY] TX_DROP link/epoch changed\n");}
         pending_valid=false;pending_factory=false;
     }
-    if(!active||!rdy||atomic_get(&fault))return;
+    if(!active||!rdy||atomic_get(&fault)){
+#ifdef NRF54LM20A_RF_PTX_LAB
+        rf_ptx_link(false);
+#endif
+        return;
+    }
     /* Process a bounded number per main loop; retain FIFO ordering.
      * No profile/keymap mutations in USB callbacks. */
     for(unsigned int i=0;i<2&&!pending_valid;++i){
