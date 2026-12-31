@@ -130,9 +130,9 @@ case "$role" in
                 python3 "$app/scripts/dfu_package.py" distinct "$wired_key" "$key"
                 dest="$out/JP_WIRELESS_GPIO_DEBUG"
                 if [[ "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then
-                    dest="$out/JP_WIRELESS_RF_PTX_V050_DEBUG"
-                    export NRF54LM20A_DFU_TEST_VERSION="${NRF54LM20A_DFU_TEST_VERSION:-0.3.0.50}"
-                    [[ "$NRF54LM20A_DFU_TEST_VERSION" == 0.3.0.50 ]] || { echo "PTX performance profile requires v0.3.0.50"; exit 2; }
+                    dest="$out/JP_WIRELESS_RF_PTX_V051_DEBUG"
+                    export NRF54LM20A_DFU_TEST_VERSION="${NRF54LM20A_DFU_TEST_VERSION:-0.3.0.51}"
+                    [[ "$NRF54LM20A_DFU_TEST_VERSION" == 0.3.0.51 ]] || { echo "PTX performance profile requires v0.3.0.51"; exit 2; }
                 fi
                 mkdir -p "$dest-private"
                 export NRF54LM20A_DFU_PUBLIC_HEADER="$dest-private/dfu_public.h"

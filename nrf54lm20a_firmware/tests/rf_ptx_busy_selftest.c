@@ -18,5 +18,12 @@ int main(void)
     reset(0,-EIO,0);assert(rf_busy_retry(step,pause_step,0,&busy)==-EIO&&!busy&&calls==1);
     rf_busy_record(&s,RF_SITE_WRITE,-EBUSY);
     assert(s.busy==3&&s.recovered==1&&s.failed==2&&s.idle==1&&s.flush==1&&s.write==1);
+    assert(rf_reinit_eligible(RF_SITE_IDLE,-EBUSY,10,9,1,0));
+    assert(!rf_reinit_eligible(RF_SITE_IDLE,-EBUSY,10,9,0,0));
+    assert(!rf_reinit_eligible(RF_SITE_IDLE,-EBUSY,10,11,0,0));
+    assert(!rf_reinit_eligible(RF_SITE_IDLE,-EBUSY,10,9,1,RF_REINIT_MAX_PER_ROUND));
+    assert(!rf_reinit_eligible(RF_SITE_FLUSH,-EBUSY,10,9,1,0));
+    assert(!rf_reinit_eligible(RF_SITE_WRITE,-EBUSY,10,9,1,0));
+    assert(!rf_reinit_eligible(RF_SITE_IDLE,-ECANCELED,10,9,1,0));
     return 0;
 }

@@ -30,6 +30,8 @@ static struct {
     uint32_t timeouts;
     struct rf_perf_hist hist;
     struct rf_busy_stats busy_stats;
+    uint32_t reinit_attempts, reinit_ok, reinit_fail, reinit_seq, reinit_ms;
+    int reinit_rc;
     uint32_t started_ms, elapsed_ms;
     uint8_t state;
     uint32_t lease, submitted, acked, failed, attempts;
@@ -37,7 +39,7 @@ static struct {
 } st={.cfg={40,2,0,0}};
 K_SEM_DEFINE(start_test, 0, 1);
 K_SEM_DEFINE(tx_done, 0, 1);
-static atomic_t tx_result, tx_attempts, timeslot_failures;
+static atomic_t tx_result, tx_attempts, timeslot_failures, tx_pending;
 
 void rf_ptx_link(bool allowed)
 {
@@ -62,12 +64,14 @@ static void radio_event(const struct esb_evt *event)
     switch(event->evt_id) {
     case ESB_EVENT_TX_SUCCESS:
     case ESB_EVENT_TX_FAILED:
+        if(!atomic_cas(&tx_pending,1,0))break;
         atomic_set(&tx_attempts,event->tx_attempts);
         atomic_set(&tx_result,event->evt_id == ESB_EVENT_TX_SUCCESS ? 1 : -1);
         k_sem_give(&tx_done);
         break;
     case ESB_EVENT_TIMESLOT_FAILED:
         atomic_inc(&timeslot_failures);
+        if(!atomic_cas(&tx_pending,1,0))break;
         atomic_set(&tx_result,-2);
         k_sem_give(&tx_done);
         break;
@@ -124,10 +128,17 @@ static void record_busy(enum rf_ptx_site site,unsigned seq,int rc)
     k_spinlock_key_t key=k_spin_lock(&guard);
     rf_busy_record(&st.busy_stats,site,rc);
     k_spin_unlock(&guard,key);
-    printk("[RF_PTX_BUSY] site=%u seq=%u rc=%d idle=%u\n",
-           (unsigned)site,seq,rc,(unsigned)esb_is_idle());
+    printk("[RF_PTX_BUSY] site=%u seq=%u rc=%d\n",(unsigned)site,seq,rc);
 }
-static int recover_operation(enum rf_ptx_site site,unsigned seq,int64_t deadline)
+static int recovery_gate(int64_t deadline)
+{
+    if(cancelled())return -ECANCELED;
+    if(atomic_get(&timeslot_failures))return -EIO;
+    if(k_uptime_get()>=deadline)return -ETIMEDOUT;
+    return 0;
+}
+static int recover_operation(enum rf_ptx_site site,unsigned seq,int64_t deadline,
+    struct rf_lab_cfg settings,bool v2,bool *active)
 {
     if(cancelled())return -ECANCELED;
     if(atomic_get(&timeslot_failures))return -EIO;
@@ -135,6 +146,34 @@ static int recover_operation(enum rf_ptx_site site,unsigned seq,int64_t deadline
     struct busy_wait_ctx ctx={deadline,k_uptime_get()+50};
     bool busy=false;
     int rc=rf_busy_retry(site==RF_SITE_FLUSH?flush_step:idle_step,busy_pause,&ctx,&busy);
+    k_spinlock_key_t key=k_spin_lock(&guard);
+    bool eligible=*active && rf_reinit_eligible(site,rc,st.submitted,st.acked,
+        st.failed,st.reinit_attempts);
+    k_spin_unlock(&guard,key);
+    if(eligible){
+        rc=recovery_gate(deadline);
+        if(!rc){
+            uint32_t start=k_uptime_get_32();
+            key=k_spin_lock(&guard);st.reinit_attempts++;st.reinit_seq=seq;
+            k_spin_unlock(&guard,key);
+            /* All submitted frames have terminal events. Flush the old ESB
+             * instance via its public API; never replay a submitted sequence. */
+            atomic_clear(&tx_pending);
+            esb_disable();*active=false;
+            rc=recovery_gate(deadline);
+            if(!rc){
+                k_sem_reset(&tx_done);atomic_clear(&tx_result);atomic_clear(&tx_attempts);
+                rc=radio_init(settings,v2);
+                if(!rc){*active=true;rc=recovery_gate(deadline);}
+                if(!rc && !esb_is_idle())rc=-EBUSY;
+            }
+            key=k_spin_lock(&guard);
+            if(rc)st.reinit_fail++;else st.reinit_ok++;
+            st.reinit_rc=rc;st.reinit_ms+=k_uptime_get_32()-start;
+            k_spin_unlock(&guard,key);
+            printk("[RF_PTX_REINIT] next_seq=%u rc=%d\n",seq,rc);
+        }
+    }
     if(busy)record_busy(site,seq,rc);
     return rc;
 }
@@ -157,13 +196,14 @@ static int run_test(void)
     printk("[RF_PTX_CFG] ch=%u phy=%u noack=%u power=%d\n",settings.channel,settings.phy,settings.noack,settings.power);
     rc=radio_init(settings,v2);
     if(rc) return fail_at(RF_SITE_INIT,0,rc);
+    bool active=true;
     int64_t begin=k_uptime_get(), deadline=begin+LIMIT_MS;
     struct esb_payload payload={.length=NRF54LM20A_RF_FRAME_SIZE,.pipe=0,.noack=settings.noack};
     struct nrf54lm20a_rf_frame frame={0};
     for(unsigned int i=0;i<COUNT;i++) {
         if(cancelled()) {rc=fail_at(RF_SITE_CANCEL,i,-ECANCELED);break;}
         if(k_uptime_get()>=deadline) {rc=fail_at(RF_SITE_DEADLINE,i,-ETIMEDOUT);break;}
-        rc=recover_operation(RF_SITE_IDLE,i,deadline);
+        rc=recover_operation(RF_SITE_IDLE,i,deadline,settings,v2,&active);
         if(rc){rc=fail_at(RF_SITE_IDLE,i,rc);break;}
         frame.seq=(uint16_t)i;
         rc=nrf54lm20a_rf_encode(&frame,payload.data);
@@ -171,8 +211,10 @@ static int run_test(void)
         k_sem_reset(&tx_done);
         atomic_clear(&tx_result);
         atomic_clear(&tx_attempts);
+        atomic_set(&tx_pending,1);
         rc=esb_write_payload(&payload);
         if(rc){
+            atomic_clear(&tx_pending);
             if(rc==-EBUSY)record_busy(RF_SITE_WRITE,i,rc);
             rc=fail_at(RF_SITE_WRITE,i,rc);break;
         }
@@ -189,12 +231,13 @@ static int run_test(void)
         rf_perf_hist_add(&st.hist,result==1,raw_attempts);
         if(result==1) {st.acked++;(void)rf_lab_mark(st.success,i);} else st.failed++;
         k_spin_unlock(&guard,key);
-        if(result==-1) {rc=recover_operation(RF_SITE_FLUSH,i,deadline);
+        if(result==-1) {rc=recover_operation(RF_SITE_FLUSH,i,deadline,settings,v2,&active);
             if(rc){rc=fail_at(RF_SITE_FLUSH,i,rc);break;}}
         /* No catch-up burst, at most 100 submissions/sec. */
         k_sleep(K_MSEC(PERIOD_MS));
     }
-    esb_disable();
+    atomic_clear(&tx_pending);
+    if(active)esb_disable();
     return rc;
 }
 
@@ -232,7 +275,7 @@ K_THREAD_DEFINE(rf_ptx_worker,2048,worker,NULL,NULL,NULL,7,0,0);
 int rf_ptx_api(const uint8_t q[32],uint8_t out[32])
 {
     bool v2=!memcmp(q,"RPT2",4);
-    if(v2){if(q[4]==6){for(unsigned i=5;i<32;i++)if(q[i])return -EINVAL;}
+    if(v2){if(q[4]==6||q[4]==7){for(unsigned i=5;i<32;i++)if(q[i])return -EINVAL;}
         else if(!rf_perf_request_valid(q,true))return -EINVAL;}
     else {if(q[4]>2)return -EINVAL;for(unsigned i=5;i<32;i++)if(q[i])return -EINVAL;}
     bool start=false;
@@ -241,6 +284,14 @@ int rf_ptx_api(const uint8_t q[32],uint8_t out[32])
     memcpy(out,v2?"PTS2":"PTS1",4);
     k_spinlock_key_t key=k_spin_lock(&guard);
     bool busy=st.state==QUEUED||st.state==RUNNING;
+    if(v2&&q[4]==7){
+        memcpy(out,"PRC5",4);
+        sys_put_le32(st.reinit_attempts,out+4);sys_put_le32(st.reinit_ok,out+8);
+        sys_put_le32(st.reinit_fail,out+12);sys_put_le32(st.reinit_seq,out+16);
+        sys_put_le32((uint32_t)st.reinit_rc,out+20);sys_put_le32(st.reinit_ms,out+24);
+        sys_put_le32(1,out+28);
+        k_spin_unlock(&guard,key);return 1;
+    }
     if(v2&&q[4]==3){rf_lab_bitmap_reply(out,"PBM2",q[5],st.success);k_spin_unlock(&guard,key);return 1;}
     if(v2&&q[4]==4){memcpy(out,"PTD2",4);sys_put_le32((uint32_t)atomic_get(&timeslot_failures),out+4);
         sys_put_le32(st.timeouts,out+8);sys_put_le32((uint32_t)(int32_t)st.cfg.power,out+12);
@@ -274,6 +325,8 @@ int rf_ptx_api(const uint8_t q[32],uint8_t out[32])
             st.submitted=st.acked=st.failed=st.attempts=st.timeouts=0;
             memset(&st.hist,0,sizeof(st.hist));st.elapsed_ms=0;
             memset(&st.busy_stats,0,sizeof(st.busy_stats));
+            st.reinit_attempts=st.reinit_ok=st.reinit_fail=st.reinit_seq=st.reinit_ms=0;
+            st.reinit_rc=0;
             st.cfg=v2?rf_lab_cfg_read(q):(struct rf_lab_cfg){40,2,0,0};st.v2=v2;
             memset(st.success,0,sizeof(st.success));atomic_clear(&timeslot_failures);
             st.lease=k_uptime_get_32();start=true;
