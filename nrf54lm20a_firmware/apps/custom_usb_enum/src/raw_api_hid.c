@@ -147,7 +147,7 @@ int raw_api_hid_register(void)
 int raw_api_transport_dispatch(const uint8_t *q,size_t len,uint8_t out[RAW_API_SIZE],bool ble)
 {
 #ifdef NRF54LM20A_RF_PTX_LAB
-    if(q&&out&&len==RAW_API_SIZE&&!memcmp(q,"RPT1",4))
+    if(q&&out&&len==RAW_API_SIZE&&(!memcmp(q,"RPT1",4)||!memcmp(q,"RPT2",4)))
         return ble ? -ENOTSUP : rf_ptx_api(q,out);
 #endif
     if(!q||!out||len<2||len>RAW_API_SIZE||q[0]!=0xfau)return -EINVAL;

@@ -23,6 +23,9 @@
 #endif
 #include "rf_frame.h"
 #include "rf_status.h"
+#ifdef DONGLE_TEST5_VARIANT
+#include "rf_lab_v2.h"
+#endif
 #if defined(DONGLE_TEST3_VARIANT)
 #if !defined(CONFIG_NRF_GRTC_TIMER) || !defined(CONFIG_NRF_GRTC_START_SYSCOUNTER) || defined(CONFIG_CORTEX_M_SYSTICK)
 #error "Test3/Test4 require native GRTC"
@@ -31,7 +34,11 @@
 #if !defined(CONFIG_ESB) || !defined(CONFIG_ESB_CLOCK_INIT) || defined(CONFIG_ARM_ON_ENTER_CPU_IDLE_HOOK)
 #error "Test4 requires ESB and normal idle"
 #endif
+#ifdef DONGLE_TEST5_VARIANT
+#define DIAG_TEST_NUMBER 5u
+#else
 #define DIAG_TEST_NUMBER 4u
+#endif
 #elif defined(CONFIG_ESB)
 #error "Test3 RF must be off"
 #else
@@ -46,6 +53,12 @@
 #endif
 #define DONGLE_VERSION "v0.1.4"
 #define DONGLE_BCD 0x0104
+#ifdef DONGLE_TEST5_VARIANT
+#undef DONGLE_VERSION
+#undef DONGLE_BCD
+#define DONGLE_VERSION "v0.1.5"
+#define DONGLE_BCD 0x0105
+#endif
 #if defined(CONFIG_NRF_GRTC_TIMER_SOURCE_LFXO)
 #define TIMER_NAME "GRTC/LFXO"
 #elif defined(CONFIG_NRF_GRTC_TIMER_SOURCE_SYSTEM_LFCLK)
@@ -219,6 +232,13 @@ static inline void diag_snapshot(void) {}
 #endif
 static struct k_spinlock lock;
 static int queued = -1;
+#ifdef DONGLE_TEST5_VARIANT
+static uint8_t queued_request[32];
+static struct rf_lab_cfg rx_cfg={40,2,0,0};
+static bool v2_run;
+static uint8_t rx_bitmap[RF_LAB_BITMAP_BYTES];
+static uint32_t rx_dup,rx_invalid,rx_range;
+#endif
 static atomic_val_t queued_epoch;
 static bool active;
 static int64_t deadline;
@@ -239,12 +259,21 @@ static void done(const struct device *d, const uint8_t *const p) {
     if(p!=tx || !atomic_cas(&busy,1,0)){atomic_set(&fault,1);atomic_inc(&epoch);}
 }
 static int enqueue(uint16_t len,const uint8_t *p) {
-    if(!p || len!=32 || memcmp(p,"RFQ1",4) || p[4]>2) return -EINVAL;
-    for(unsigned i=5;i<32;i++) if(p[i]) return -EINVAL;
+    if(!p||len!=32) return -EINVAL;
+#ifdef DONGLE_TEST5_VARIANT
+    if(!memcmp(p,"RFQ2",4)){
+        if(!rf_lab_request_valid(p,false))return -EINVAL;
+    } else
+#endif
+    {if(memcmp(p,"RFQ1",4)||p[4]>2)return -EINVAL;
+     for(unsigned i=5;i<32;i++)if(p[i])return -EINVAL;}
     k_spinlock_key_t key=k_spin_lock(&lock);
     int rc=-EBUSY;
     if(atomic_get(&ready)&&!atomic_get(&fault)&&queued<0){
         queued=p[4];queued_epoch=atomic_get(&epoch);rc=0;
+#ifdef DONGLE_TEST5_VARIANT
+        memcpy(queued_request,p,32);
+#endif
     }
     k_spin_unlock(&lock,key);return rc;
 }
@@ -339,7 +368,11 @@ static void stop(void) {
 #if defined(DONGLE_TEST4_VARIANT)
         dongle_rf_stage=5u;
 #endif
-        printk("[RF] STOP rx=%u\n",(unsigned)status.rx);}
+        printk("[RF] STOP rx=%u\n",(unsigned)status.rx);
+#ifdef DONGLE_TEST5_VARIANT
+        if(v2_run)printk("[RF_V2_FINAL] rx=%u dup=%u invalid=%u range=%u\n",(unsigned)status.rx,(unsigned)rx_dup,(unsigned)rx_invalid,(unsigned)rx_range);
+#endif
+    }
     status.flags &= ~(RF_STATUS_ACTIVE|RF_STATUS_RSSI_VALID);
     status.rssi_dbm=0;status.rx_age_ms=RF_STATUS_AGE_UNKNOWN;
 }
@@ -352,6 +385,11 @@ static int start(void) {
     cfg.mode=ESB_MODE_PRX;cfg.protocol=ESB_PROTOCOL_ESB_DPL;
     cfg.bitrate=ESB_BITRATE_2MBPS;cfg.crc=ESB_CRC_16BIT;
     cfg.tx_output_power=0;cfg.selective_auto_ack=false;cfg.event_handler=event;
+#ifdef DONGLE_TEST5_VARIANT
+    if(v2_run){cfg.bitrate=rx_cfg.phy==1?ESB_BITRATE_1MBPS:ESB_BITRATE_2MBPS;
+        cfg.selective_auto_ack=true;}
+    memset(rx_bitmap,0,sizeof(rx_bitmap));rx_dup=rx_invalid=rx_range=0;
+#endif
 #if defined(DONGLE_TEST4_VARIANT)
     dongle_rf_stage=1u;dongle_rf_last_rc=0;
     DTRACE("RF_INIT_ENTER");
@@ -365,7 +403,13 @@ static int start(void) {
     rc=esb_set_address_length(5);
     if(!rc)rc=esb_set_base_address_0(base);
     if(!rc)rc=esb_set_prefixes(prefix,1);
-    if(!rc)rc=esb_set_rf_channel(LAB_CHANNEL);
+    if(!rc)rc=esb_set_rf_channel(
+#ifdef DONGLE_TEST5_VARIANT
+        v2_run?rx_cfg.channel:LAB_CHANNEL
+#else
+        LAB_CHANNEL
+#endif
+    );
 
 #if defined(DONGLE_TEST4_VARIANT)
     if(!rc){dongle_rf_stage=3u;DTRACE("RF_RX_ENTER");}
@@ -379,7 +423,11 @@ static int start(void) {
     active=true;deadline=k_uptime_get()+WINDOW_MS;
     status.flags=RF_STATUS_CHANNEL_VALID|RF_STATUS_ACTIVE|RF_STATUS_COUNTERS_VALID;
     status.channel=LAB_CHANNEL;status.phy_mbps=2;
-    printk("[RF] START channel=40 frequency=2440 MHz duration=30s unauthenticated\n");
+#ifdef DONGLE_TEST5_VARIANT
+    if(v2_run){status.channel=rx_cfg.channel;status.phy_mbps=rx_cfg.phy;}
+    printk("[RF_CFG] ch=%u phy=%u noack=%u\n",status.channel,status.phy_mbps,v2_run?rx_cfg.noack:0);
+#endif
+    printk("[RF] START channel=%u frequency=%u MHz duration=30s unauthenticated\n",(unsigned)status.channel,2400u+(unsigned)status.channel);
     return 0;
 }
 static void receive(void) {
@@ -387,10 +435,24 @@ static void receive(void) {
         struct esb_payload p;struct nrf54lm20a_rf_frame f;
         int rc=esb_read_rx_payload(&p);
         if(rc)return;
-        if(p.pipe||nrf54lm20a_rf_decode(p.data,p.length,&f))continue;
+        if(p.pipe||nrf54lm20a_rf_decode(p.data,p.length,&f)){
+#ifdef DONGLE_TEST5_VARIANT
+            if(v2_run)rx_invalid++;
+#endif
+            continue;}
         bool zero=true;
         for(unsigned j=0;j<sizeof(f.report);j++)if(f.report[j])zero=false;
-        if(!zero)continue;
+        if(!zero){
+#ifdef DONGLE_TEST5_VARIANT
+            if(v2_run)rx_invalid++;
+#endif
+            continue;}
+#ifdef DONGLE_TEST5_VARIANT
+        if(v2_run){if(f.seq>=RF_LAB_COUNT)rx_range++;
+            else if(rf_lab_mark(rx_bitmap,f.seq))status.rx++;
+            else rx_dup++;
+            continue;}
+#endif
         uint16_t missing;
         enum nrf54lm20a_rf_order o=nrf54lm20a_rf_track(&tracker,f.seq,&missing);
         if(o==NRF54LM20A_RF_DUP||o==NRF54LM20A_RF_OLD)continue;
@@ -433,16 +495,40 @@ int main(void) {
         if(now!=seen||!online()||(active&&k_uptime_get()>=deadline)){stop();seen=now;}
         if(active)receive();
         int cmd=-1;atomic_val_t generation=0;
+#ifdef DONGLE_TEST5_VARIANT
+        uint8_t req[32]={0};
+#endif
         if(!atomic_get(&busy)){
             k_spinlock_key_t key=k_spin_lock(&lock);
             cmd=queued;generation=queued_epoch;queued=-1;
+#ifdef DONGLE_TEST5_VARIANT
+            if(cmd>=0)memcpy(req,queued_request,32);
+#endif
             k_spin_unlock(&lock,key);
         }
         if(cmd>=0 && online() && generation==atomic_get(&epoch)){
+#ifdef DONGLE_TEST5_VARIANT
+            if(!memcmp(req,"RFQ2",4)){
+                rc=0;
+                if(cmd==1){if(active)rc=-EBUSY;else {rx_cfg=rf_lab_cfg_read(req);v2_run=true;rc=start();}}
+                if(cmd==2)stop();
+                memset(tx,0,32);
+                if(rc){memcpy(tx,"RDE2",4);rf_status_put32(tx+4,(uint32_t)rc);}
+                else if(cmd==3){rf_lab_bitmap_reply(tx,"RBM2",req[5],rx_bitmap);}
+                else {memcpy(tx,"RDS2",4);tx[4]=(active?1:0)|((status.flags&RF_STATUS_CHANNEL_VALID)?2:0);
+                    tx[5]=status.channel;tx[6]=status.phy_mbps;tx[7]=v2_run?rx_cfg.noack:0;
+                    rf_status_put32(tx+8,status.rx);rf_status_put32(tx+12,rx_dup);
+                    rf_status_put32(tx+16,rx_invalid);rf_status_put32(tx+20,rx_range);}
+            }else {
+                if(cmd==1&&!active){v2_run=false;rx_cfg=(struct rf_lab_cfg){40,2,0,0};}
+#endif
             rc=cmd==1?start():0;if(cmd==2)stop();
             if(rc||!rf_status_encode(&status,tx)){
                 memset(tx,0,32);memcpy(tx,"RFE1",4);rf_status_put32(tx+4,(uint32_t)(rc?rc:-EIO));
             }
+#ifdef DONGLE_TEST5_VARIANT
+            }
+#endif
             if(online()&&generation==atomic_get(&epoch)&&atomic_cas(&busy,0,1)){
                 if(hid_device_submit_report(hid,32,tx))atomic_clear(&busy);
             }

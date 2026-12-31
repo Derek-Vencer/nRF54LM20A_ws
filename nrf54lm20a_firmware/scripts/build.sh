@@ -130,7 +130,8 @@ case "$role" in
                 python3 "$app/scripts/dfu_package.py" distinct "$wired_key" "$key"
                 dest="$out/JP_WIRELESS_GPIO_DEBUG"
                 if [[ "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then
-                    dest="$out/JP_WIRELESS_RF_PTX_DEBUG"
+                    dest="$out/JP_WIRELESS_RF_PTX_V048_DEBUG"
+                    export NRF54LM20A_DFU_TEST_VERSION="${NRF54LM20A_DFU_TEST_VERSION:-0.3.0.48}"
                 fi
                 mkdir -p "$dest-private"
                 export NRF54LM20A_DFU_PUBLIC_HEADER="$dest-private/dfu_public.h"
@@ -144,6 +145,7 @@ case "$role" in
                     -DSB_CONFIG_BOOTLOADER_MCUBOOT=y -DSB_CONFIG_MCUBOOT_MODE_SWAP_USING_OFFSET=y \
                     -DSB_CONFIG_BOOT_SIGNATURE_TYPE_ECDSA_P256=y -DSB_CONFIG_BOOT_SIGNATURE_KEY_FILE=\""$key"\"
                 python3 "$app/scripts/dfu_package.py" build "$key" "$dest" "$version"
+                if [[ "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then bash "$app/scripts/export_release.sh" JP_WIRELESS; fi
                 ;;
             *) echo "NRF54LM20A_WIRELESS_INPUT_TEST_ENABLE must be 0 or 1"; exit 2 ;;
         esac

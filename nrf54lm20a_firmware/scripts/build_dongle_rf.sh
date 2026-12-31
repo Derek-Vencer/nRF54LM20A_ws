@@ -22,10 +22,12 @@ case "$role" in
     extra=(-- "-DCONF_FILE=$app/apps/dongle_rf_probe/grtc_test3.conf" "-DEXTRA_CONF_FILE=$app/apps/dongle_rf_probe/grtc_test3_lfclk_fix3.conf" "-DEXTRA_DTC_OVERLAY_FILE=$app/apps/dongle_rf_probe/usb_only.overlay" "-DDONGLE_TEST3_MODE=LFCLK_FIX3");;
   grtc-test4-rf) dest=RF_DONGLE_USB_GRTC_V014_TEST4_RF; file=dongle_v0.1.4_grtc_test4_rf.hex
     extra=(-- "-DCONF_FILE=$app/apps/dongle_rf_probe/grtc_test3.conf" "-DEXTRA_CONF_FILE=$app/apps/dongle_rf_probe/grtc_test4_rf.conf" "-DDONGLE_TEST3_MODE=RF_TEST4");;
+  grtc-test5-rf) dest=RF_DONGLE_USB_GRTC_V015_TEST5_RF; file=dongle_v0.1.5_grtc_test5_rf.hex
+    extra=(-- "-DCONF_FILE=$app/apps/dongle_rf_probe/grtc_test3.conf" "-DEXTRA_CONF_FILE=$app/apps/dongle_rf_probe/grtc_test4_rf.conf" "-DDONGLE_TEST3_MODE=RF_TEST5");;
   usb-only) dest=RF_DONGLE_USB_ONLY_V012; file=dongle_v0.1.2_usb_only.hex
     extra=(-- "-DCONF_FILE=$app/apps/dongle_rf_probe/usb_only.conf" "-DEXTRA_DTC_OVERLAY_FILE=$app/apps/dongle_rf_probe/usb_only.overlay");;
   rf) dest=RF_DONGLE_PROBE_V012; file=dongle_v0.1.2_probe.hex; extra=();;
-  *) echo "Usage: bash scripts/build_dongle_rf.sh [systick-test1|systick-test2|systick-test2-control|grtc-test3-lfxo|grtc-test3-lfclk|grtc-test3-lfclk-fix1|grtc-test3-lfclk-fix2|grtc-test3-lfclk-fix3|grtc-test4-rf|systick|usb-only|rf]" >&2; exit 2;;
+  *) echo "Usage: bash scripts/build_dongle_rf.sh [systick-test1|systick-test2|systick-test2-control|grtc-test3-lfxo|grtc-test3-lfclk|grtc-test3-lfclk-fix1|grtc-test3-lfclk-fix2|grtc-test3-lfclk-fix3|grtc-test4-rf|grtc-test5-rf|systick|usb-only|rf]" >&2; exit 2;;
 esac
 out="${NRF54LM20A_BUILD_ROOT:-$HOME/nrf54lm20a_build}/$dest"
 command -v west >/dev/null || { echo "Launch NCS v3.4.3 toolchain shell first"; exit 1; }
@@ -57,7 +59,7 @@ if [[ "$role" == systick* ]]; then
         echo "ERROR: unexpected ARM Idle Hook in Test1; refusing export"; exit 1
     fi
     grep -E '^CONFIG_(CORTEX_M_SYSTICK|SYS_CLOCK_HW_CYCLES_PER_SEC|SYS_CLOCK_TICKS_PER_SEC|SYSTEM_TIMER_LPM_COMPANION_NONE|ARM_ON_ENTER_CPU_IDLE_HOOK|SEGGER_RTT_BUFFER_SIZE_UP)=' "$out/zephyr/.config"
-elif [[ "$role" == grtc-test3-* || "$role" == grtc-test4-rf ]]; then
+elif [[ "$role" == grtc-test3-* || "$role" == grtc-test4-rf || "$role" == grtc-test5-rf ]]; then
     cfg="$out/zephyr/.config"
     for sym in NRF_GRTC_TIMER NRF_GRTC_START_SYSCOUNTER TICKLESS_KERNEL HWINFO USBD_MAX_SPEED_FULL USBD_MSG_DEFERRED_MODE; do
         grep -qx "CONFIG_${sym}=y" "$cfg" || { echo "ERROR: Test3 requires $sym; refusing export"; exit 1; }
@@ -65,7 +67,7 @@ elif [[ "$role" == grtc-test3-* || "$role" == grtc-test4-rf ]]; then
     if grep -Eq '^CONFIG_(CORTEX_M_SYSTICK|PM|UDC_DRIVER_HIGH_SPEED_SUPPORT_ENABLED)=y$' "$cfg"; then
         echo "ERROR: unexpected Test3 option; refusing export"; exit 1
     fi
-    if [[ "$role" == grtc-test4-rf ]]; then
+    if [[ "$role" == grtc-test4-rf || "$role" == grtc-test5-rf ]]; then
         grep -qx "CONFIG_ESB=y" "$cfg"
         grep -qx "CONFIG_ESB_CLOCK_INIT=y" "$cfg"
         grep -qx "CONFIG_ESB_MAX_PAYLOAD_LENGTH=32" "$cfg"
@@ -87,7 +89,7 @@ elif [[ "$role" == grtc-test3-* || "$role" == grtc-test4-rf ]]; then
     else
         grep -qx "CONFIG_NRF_GRTC_TIMER_SOURCE_SYSTEM_LFCLK=y" "$cfg"
     fi
-    if [[ "$role" == grtc-test3-lfclk-fix2 || "$role" == grtc-test3-lfclk-fix3 || "$role" == grtc-test4-rf ]]; then
+    if [[ "$role" == grtc-test3-lfclk-fix2 || "$role" == grtc-test3-lfclk-fix3 || "$role" == grtc-test4-rf || "$role" == grtc-test5-rf ]]; then
         grep -qx "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y" "$cfg" || { echo "ERROR: LFCLK RC not selected; refusing export"; exit 1; }
         if grep -qx "CONFIG_CLOCK_CONTROL_NRF_K32SRC_XTAL=y" "$cfg"; then
             echo "ERROR: LFCLK XTAL still selected; refusing export"; exit 1
@@ -98,6 +100,7 @@ else
     grep -qx "CONFIG_NRF_GRTC_TIMER_SOURCE_LFLPRC=y" "$out/zephyr/.config" || { echo "ERROR: GRTC LFLPRC selection not applied; refusing export"; exit 1; }
 fi
 release="$app/../Release/v0.3.0.47/DONGLE_RF_PROBE"
+if [[ "$role" == grtc-test5-rf ]]; then release="$app/../Release/v0.3.0.48/DONGLE_RF_PROBE"; fi
 mkdir -p "$release"
 cp "$out/zephyr/zephyr.hex" "$release/$file"
 (cd "$release" && sha256sum "$file" > "$file.sha256")
