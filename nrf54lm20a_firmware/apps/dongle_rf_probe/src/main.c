@@ -23,6 +23,9 @@
 #endif
 #include "rf_frame.h"
 #include "rf_status.h"
+#ifdef DONGLE_DFU_VARIANT
+#include "dongle_dfu.h"
+#endif
 #ifdef DONGLE_TEST5_VARIANT
 #include "rf_lab_v2.h"
 #ifdef DONGLE_TEST6_VARIANT
@@ -69,6 +72,12 @@
 #undef DONGLE_BCD
 #define DONGLE_VERSION "v0.1.6"
 #define DONGLE_BCD 0x0106
+#ifdef DONGLE_DFU_VARIANT
+#undef DONGLE_VERSION
+#undef DONGLE_BCD
+#define DONGLE_VERSION DONGLE_DFU_VERSION
+#define DONGLE_BCD 0x0107
+#endif
 #endif
 #if defined(CONFIG_NRF_GRTC_TIMER_SOURCE_LFXO)
 #define TIMER_NAME "GRTC/LFXO"
@@ -275,6 +284,9 @@ static void done(const struct device *d, const uint8_t *const p) {
 }
 static int enqueue(uint16_t len,const uint8_t *p) {
     if(!p||len!=32) return -EINVAL;
+#ifdef DONGLE_DFU_VARIANT
+    if(dongle_dfu_request(p)){} else
+#endif
 #ifdef DONGLE_TEST5_VARIANT
     if(!memcmp(p,"RFQ2",4)){
         #ifdef DONGLE_TEST6_VARIANT
@@ -521,6 +533,9 @@ int main(void) {
     printk("[DONGLE] " DONGLE_VERSION " 195D:9001 vendor diagnostic only; timer=" TIMER_NAME "; RF enabled=%d\n",IS_ENABLED(CONFIG_ESB));
     dongle_boot_stage=0xd0610002u;
     int rc=nrf54lm20a_rf_selftest();printk("[RF_FRAME_SELFTEST] rc=%d\n",rc);if(rc)return rc;
+#ifdef DONGLE_DFU_VARIANT
+    dongle_dfu_init();
+#endif
     dongle_boot_stage=0xd0610003u;
     rc=usb_start();if(rc){dongle_boot_stage=0xd06100ffu;printk("[USB] init rc=%d\n",rc);return rc;}
     dongle_boot_stage=0xd0610004u;
@@ -529,6 +544,9 @@ int main(void) {
     for(;;){
         atomic_val_t now=atomic_get(&epoch);
         if(now!=seen||!online()||(active&&k_uptime_get()>=deadline)){stop();seen=now;}
+#ifdef DONGLE_DFU_VARIANT
+        dongle_dfu_tick(online(),!atomic_get(&busy),(uint32_t)now);
+#endif
         if(active)receive();
         int cmd=-1;atomic_val_t generation=0;
 #ifdef DONGLE_TEST5_VARIANT
@@ -544,6 +562,11 @@ int main(void) {
         }
         if(cmd>=0 && online() && generation==atomic_get(&epoch)){
 #ifdef DONGLE_TEST5_VARIANT
+#ifdef DONGLE_DFU_VARIANT
+            if(dongle_dfu_request(req)){dongle_dfu_handle(req,tx,active,(uint32_t)generation);}
+            else if(dongle_dfu_locked()&&cmd==1){memset(tx,0,32);memcpy(tx,"RDE2",4);rf_status_put32(tx+4,(uint32_t)-EBUSY);}
+            else
+#endif
             if(!memcmp(req,"RFQ2",4)){
                 rc=0;
                 if(cmd==1){if(active)rc=-EBUSY;else {rx_cfg=rf_lab_cfg_read(req);v2_run=true;rc=start();}}

@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.20.0)
 list(APPEND BOARD_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+if("$ENV{NRF54LM20A_DONGLE_DFU_BUILD}" STREQUAL "1")
+  if(NOT SYSBUILD)
+    message(FATAL_ERROR "Dongle DFU requires MCUboot sysbuild")
+  endif()
+  set(DONGLE_TEST3_MODE RF_TEST6)
+  set(CONF_FILE "${CMAKE_CURRENT_SOURCE_DIR}/grtc_test3.conf")
+  list(APPEND EXTRA_CONF_FILE "${CMAKE_CURRENT_SOURCE_DIR}/grtc_test4_rf.conf" "${CMAKE_CURRENT_SOURCE_DIR}/dfu.conf" "$ENV{NRF54LM20A_DONGLE_VERSION_CONF}")
+endif()
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(nrf54lm20a_dongle_rf_probe)
 # Fail immediately after Kconfig instead of linking an unavailable LPM hook.
@@ -105,3 +113,14 @@ elseif(CONFIG_DONGLE_TEST3_IDLE_BYPASS)
 endif()
 target_include_directories(app PRIVATE ../../subsystems/rf_esb)
 target_sources(app PRIVATE src/main.c ../../subsystems/rf_esb/rf_frame.c)
+
+if("$ENV{NRF54LM20A_DONGLE_DFU_BUILD}" STREQUAL "1")
+  if(NOT CONFIG_BOOTLOADER_MCUBOOT OR NOT CONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_OFFSET OR NOT CONFIG_PSA_CRYPTO)
+    message(FATAL_ERROR "Dongle DFU requires signed offset swap and PSA")
+  endif()
+  target_compile_definitions(app PRIVATE DONGLE_DFU_VARIANT=1
+    DONGLE_DFU_RELEASE=$ENV{NRF54LM20A_DONGLE_RELEASE}
+    DONGLE_DFU_VERSION=\"$ENV{NRF54LM20A_DONGLE_VERSION}\"
+    DONGLE_DFU_PUBLIC_HEADER=\"$ENV{NRF54LM20A_DONGLE_PUBLIC_HEADER}\")
+  target_sources(app PRIVATE src/dongle_dfu.c)
+endif()
