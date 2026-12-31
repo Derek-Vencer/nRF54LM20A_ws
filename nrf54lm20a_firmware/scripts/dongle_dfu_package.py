@@ -36,6 +36,18 @@ def build(key,directory,v,release_dir):
             raise ValueError("Unexpected MCUboot/Dongle configuration")
         if cfg.get("CONFIG_SOC_FLASH_NRF_RRAM_UICR")=="y":
             raise ValueError("UICR not allowed")
+    # Fail closed: both images have independent Kconfig and must use the
+    # hardware-validated RC system LFCLK path (not the SDK XTAL/LFXO defaults).
+    for name,cfg in (("Application",ac),("MCUboot",bc)):
+        required=("CLOCK_CONTROL_NRF_K32SRC_RC","NRF_GRTC_TIMER",
+                  "NRF_GRTC_TIMER_SOURCE_SYSTEM_LFCLK","NRF_GRTC_START_SYSCOUNTER")
+        forbidden=("CLOCK_CONTROL_NRF_K32SRC_XTAL","NRF_GRTC_TIMER_SOURCE_LFXO",
+                   "CORTEX_M_SYSTICK")
+        if any(cfg.get("CONFIG_"+s)!="y" for s in required) or any(
+            cfg.get("CONFIG_"+s)=="y" for s in forbidden
+        ):
+            raise ValueError(f"{name}: Bootloader Startup Fix1 requires GRTC/SYSTEM_LFCLK/RC")
+        print(f"{name}: GRTC/SYSTEM_LFCLK/RC verified")
     if any(ac.get("CONFIG_"+s)=="y" for s in ("BT","ESB_MPSL_TIMESLOT","PM","CORTEX_M_SYSTICK","CLOCK_CONTROL_NRF_K32SRC_XTAL","UDC_DRIVER_HIGH_SPEED_SUPPORT_ENABLED")):
         raise ValueError("RF/USB baseline changed")
     for cfg,name in ((ac,"CONFIG_MCUBOOT_SIGNATURE_KEY_FILE"),(bc,"CONFIG_BOOT_SIGNATURE_KEY_FILE")):

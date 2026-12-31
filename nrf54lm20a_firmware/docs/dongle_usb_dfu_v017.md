@@ -59,3 +59,25 @@ No bootloader update over USB in this version.
    (host must reject ambiguous identity). Verify prior DFU not active when RF
    starts and Radio inactive before DFU. Neither RF zero loss nor secure
    production anti-rollback is claimed without these tests.
+
+## Bootloader Startup Fix1
+The initial v0.1.7 USB Dongle did not boot on the physical PCBA. Generated
+MCUboot settings showed XTAL/LFXO, while the Application used RC/SYSTEM_LFCLK.
+Fix1 explicitly selects RC/SYSTEM_LFCLK for MCUboot as well and makes package
+export fail unless both effective configurations match. This is a clock-only
+candidate; no bootloader layout, signing key, application logic or HID protocol
+change. Clock mismatch is confirmed; actual boot failure location remains to
+be confirmed by J-Link/RTT or a successful PCBA retest.
+
+Preserve the initial v0.1.7.0 through v0.1.7.10 artifacts. Use unused version
+numbers for the Fix1 build and retain the existing Dongle signing key:
+```bash
+bash scripts/build_dongle_dfu.sh 0.1.7.11
+bash scripts/build_dongle_dfu.sh 0.1.7.12
+```
+Check the generated MCUboot and Application .config, and both export
+"GRTC/SYSTEM_LFCLK/RC verified" lines. First install the v0.1.7.11 bootstrap on
+the dedicated lab Dongle under the reviewed programming procedure; a DDFU
+application update cannot replace an old MCUboot. Verify USB PnP and RTT before
+attempting v0.1.7.12 DDFU. Do not erase UICR or use full-chip recovery for this
+clock-only change.
