@@ -25,6 +25,9 @@
 #include "rf_status.h"
 #ifdef DONGLE_TEST5_VARIANT
 #include "rf_lab_v2.h"
+#ifdef DONGLE_TEST6_VARIANT
+#include "rf_lab_perf.h"
+#endif
 #endif
 #if defined(DONGLE_TEST3_VARIANT)
 #if !defined(CONFIG_NRF_GRTC_TIMER) || !defined(CONFIG_NRF_GRTC_START_SYSCOUNTER) || defined(CONFIG_CORTEX_M_SYSTICK)
@@ -34,7 +37,9 @@
 #if !defined(CONFIG_ESB) || !defined(CONFIG_ESB_CLOCK_INIT) || defined(CONFIG_ARM_ON_ENTER_CPU_IDLE_HOOK)
 #error "Test4 requires ESB and normal idle"
 #endif
-#ifdef DONGLE_TEST5_VARIANT
+#if defined(DONGLE_TEST6_VARIANT)
+#define DIAG_TEST_NUMBER 6u
+#elif defined(DONGLE_TEST5_VARIANT)
 #define DIAG_TEST_NUMBER 5u
 #else
 #define DIAG_TEST_NUMBER 4u
@@ -58,6 +63,12 @@
 #undef DONGLE_BCD
 #define DONGLE_VERSION "v0.1.5"
 #define DONGLE_BCD 0x0105
+#endif
+#ifdef DONGLE_TEST6_VARIANT
+#undef DONGLE_VERSION
+#undef DONGLE_BCD
+#define DONGLE_VERSION "v0.1.6"
+#define DONGLE_BCD 0x0106
 #endif
 #if defined(CONFIG_NRF_GRTC_TIMER_SOURCE_LFXO)
 #define TIMER_NAME "GRTC/LFXO"
@@ -238,6 +249,10 @@ static struct rf_lab_cfg rx_cfg={40,2,0,0};
 static bool v2_run;
 static uint8_t rx_bitmap[RF_LAB_BITMAP_BYTES];
 static uint32_t rx_dup,rx_invalid,rx_range;
+#ifdef DONGLE_TEST6_VARIANT
+static struct rf_perf_rssi rx_rssi;
+static uint32_t rx_started_ms,rx_elapsed_ms;
+#endif
 #endif
 static atomic_val_t queued_epoch;
 static bool active;
@@ -262,7 +277,11 @@ static int enqueue(uint16_t len,const uint8_t *p) {
     if(!p||len!=32) return -EINVAL;
 #ifdef DONGLE_TEST5_VARIANT
     if(!memcmp(p,"RFQ2",4)){
+        #ifdef DONGLE_TEST6_VARIANT
+        if(!rf_perf_request_valid(p,false))return -EINVAL;
+#else
         if(!rf_lab_request_valid(p,false))return -EINVAL;
+#endif
     } else
 #endif
     {if(memcmp(p,"RFQ1",4)||p[4]>2)return -EINVAL;
@@ -365,6 +384,12 @@ volatile int32_t dongle_rf_last_rc;
 #endif
 static void stop(void) {
     if(active){(void)esb_stop_rx();esb_disable();active=false;
+#ifdef DONGLE_TEST6_VARIANT
+        rx_elapsed_ms=k_uptime_get_32()-rx_started_ms;
+        if(v2_run)printk("[RF_RSSI_RAW] n=%u min=%d max=%d sum=%d squares=%u elapsed_ms=%u\n",
+            (unsigned)rx_rssi.n,(int)rx_rssi.min,(int)rx_rssi.max,(int)rx_rssi.sum,
+            (unsigned)rx_rssi.squares,(unsigned)rx_elapsed_ms);
+#endif
 #if defined(DONGLE_TEST4_VARIANT)
         dongle_rf_stage=5u;
 #endif
@@ -389,6 +414,9 @@ static int start(void) {
     if(v2_run){cfg.bitrate=rx_cfg.phy==1?ESB_BITRATE_1MBPS:ESB_BITRATE_2MBPS;
         cfg.selective_auto_ack=true;}
     memset(rx_bitmap,0,sizeof(rx_bitmap));rx_dup=rx_invalid=rx_range=0;
+#ifdef DONGLE_TEST6_VARIANT
+    memset(&rx_rssi,0,sizeof(rx_rssi));rx_elapsed_ms=0;
+#endif
 #endif
 #if defined(DONGLE_TEST4_VARIANT)
     dongle_rf_stage=1u;dongle_rf_last_rc=0;
@@ -421,6 +449,9 @@ static int start(void) {
 #endif
     if(rc){esb_disable();return rc;}
     active=true;deadline=k_uptime_get()+WINDOW_MS;
+#ifdef DONGLE_TEST6_VARIANT
+    rx_started_ms=k_uptime_get_32();
+#endif
     status.flags=RF_STATUS_CHANNEL_VALID|RF_STATUS_ACTIVE|RF_STATUS_COUNTERS_VALID;
     status.channel=LAB_CHANNEL;status.phy_mbps=2;
 #ifdef DONGLE_TEST5_VARIANT
@@ -449,7 +480,12 @@ static void receive(void) {
             continue;}
 #ifdef DONGLE_TEST5_VARIANT
         if(v2_run){if(f.seq>=RF_LAB_COUNT)rx_range++;
-            else if(rf_lab_mark(rx_bitmap,f.seq))status.rx++;
+            else if(rf_lab_mark(rx_bitmap,f.seq)){
+                status.rx++;
+#ifdef DONGLE_TEST6_VARIANT
+                rf_perf_rssi_add(&rx_rssi,p.rssi);
+#endif
+            }
             else rx_dup++;
             continue;}
 #endif
@@ -515,6 +551,18 @@ int main(void) {
                 memset(tx,0,32);
                 if(rc){memcpy(tx,"RDE2",4);rf_status_put32(tx+4,(uint32_t)rc);}
                 else if(cmd==3){rf_lab_bitmap_reply(tx,"RBM2",req[5],rx_bitmap);}
+#ifdef DONGLE_TEST6_VARIANT
+                else if(cmd==4){
+                    memcpy(tx,"RFD3",4);
+                    rf_status_put32(tx+4,rx_rssi.n);
+                    rf_status_put32(tx+8,(uint32_t)rx_rssi.min);
+                    rf_status_put32(tx+12,(uint32_t)rx_rssi.max);
+                    rf_status_put32(tx+16,(uint32_t)rx_rssi.sum);
+                    rf_status_put32(tx+20,rx_rssi.squares);
+                    rf_status_put32(tx+24,active?k_uptime_get_32()-rx_started_ms:rx_elapsed_ms);
+                    rf_status_put32(tx+28,1); /* extension revision */
+                }
+#endif
                 else {memcpy(tx,"RDS2",4);tx[4]=(active?1:0)|((status.flags&RF_STATUS_CHANNEL_VALID)?2:0);
                     tx[5]=status.channel;tx[6]=status.phy_mbps;tx[7]=v2_run?rx_cfg.noack:0;
                     rf_status_put32(tx+8,status.rx);rf_status_put32(tx+12,rx_dup);

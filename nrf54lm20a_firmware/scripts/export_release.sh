@@ -7,7 +7,8 @@ release_root="${NRF54LM20A_RELEASE_ROOT:-$app/../Release}"
 version="${NRF54LM20A_DFU_TEST_VERSION:-$(cat "$app/VERSION.txt")}"
 if [[ "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then
     [[ "${1:-both}" == JP_WIRELESS ]] || { echo "PTX export requires JP_WIRELESS"; exit 2; }
-    version="${NRF54LM20A_DFU_TEST_VERSION:-0.3.0.48}"
+    version="${NRF54LM20A_DFU_TEST_VERSION:-0.3.0.49}"
+    [[ "$version" == 0.3.0.49 ]] || { echo "PTX performance profile requires v0.3.0.49"; exit 2; }
 fi
 case "${1:-both}" in
     JP_WIRE) roles=(JP_WIRE);;
@@ -19,7 +20,7 @@ esac
 for sku in "${roles[@]}"; do
     build="$sku"
     [[ "$sku" != JP_WIRELESS ]] || build=JP_WIRELESS_GPIO_DEBUG
-    if [[ "$sku" == JP_WIRELESS && "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then build=JP_WIRELESS_RF_PTX_V048_DEBUG; fi
+    if [[ "$sku" == JP_WIRELESS && "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then build=JP_WIRELESS_RF_PTX_V049_DEBUG; fi
     for name in "bootstrap_v$version.hex" "keyboard_v$version.kdf"; do
         test -s "$out/$build/usb_dfu/$name" || { echo "Missing: $out/$build/usb_dfu/$name" >&2; exit 1; }
     done
@@ -27,7 +28,7 @@ done
 for sku in "${roles[@]}"; do
     build="$sku"
     [[ "$sku" != JP_WIRELESS ]] || build=JP_WIRELESS_GPIO_DEBUG
-    if [[ "$sku" == JP_WIRELESS && "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then build=JP_WIRELESS_RF_PTX_V048_DEBUG; fi
+    if [[ "$sku" == JP_WIRELESS && "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then build=JP_WIRELESS_RF_PTX_V049_DEBUG; fi
     dest="$release_root/v$version/$sku"
     mkdir -p "$dest"
     if [[ "${NRF54LM20A_RF_PTX_TEST_ENABLE:-0}" == 1 ]]; then
